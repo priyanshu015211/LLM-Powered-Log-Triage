@@ -11,6 +11,14 @@ This module is where Member 2 supplies them, using documented, deterministic rul
 * Direct dependency annotations (hop_count == 1) are emitted for the dependency adapter,
   which requires a direct service edge. Multi-hop paths get a temporal annotation only,
   with the full ``dependency_path`` in metadata.
+
+Edge directions (they are deliberately opposite):
+
+* temporal annotation: ``source_event_id`` = earlier provider event, ``target_event_id`` = later
+  consumer event (chronological order, provider -> consumer).
+* dependency annotation: ``source_event_id`` = consumer event, ``target_event_id`` = provider
+  event (service-graph convention ``consumer -> provider``, e.g. checkout -> database).
+* in both, ``candidate_event_id`` is the earlier provider event.
 """
 from __future__ import annotations
 
@@ -37,18 +45,25 @@ def annotations_from_propagation(
             f"{p['target_service']} event by {p['time_delta_seconds']:.1f}s "
             f"via {' -> '.join(p['dependency_path'])} (candidate relationship, not proof)."
         )
-        base = {
-            "source_event_id": p["source_event"],
-            "target_event_id": p["target_event"],
-            "candidate_event_id": p["source_event"],
+        candidate = p["source_event"]          # earlier provider-side event, in both annotations
+        common = {
+            "candidate_event_id": candidate,
             "polarity": "supporting",
             "score": score,
             "reason": reason,
         }
-        temporal.append({**base, "metadata": {
-            "dependency_path": list(p["dependency_path"]), "hop_count": p["hop_count"]}})
+        temporal.append({
+            "source_event_id": p["source_event"],    # provider (earlier) -> consumer (later)
+            "target_event_id": p["target_event"],
+            **common,
+            "metadata": {"dependency_path": list(p["dependency_path"]), "hop_count": p["hop_count"]},
+        })
         if p["hop_count"] == 1:
-            dependency.append(dict(base))
+            dependency.append({
+                "source_event_id": p["target_event"],   # consumer -> provider (dependency edge)
+                "target_event_id": p["source_event"],
+                **common,
+            })
     return temporal, dependency
 
 

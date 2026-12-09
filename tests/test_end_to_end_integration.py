@@ -55,6 +55,10 @@ def test_bridge_scores_in_range_and_multi_hop_has_no_dependency_annotation():
     ]
     t, d = annotations_from_propagation(paths, window_seconds=60)
     assert [x["score"] for x in t] == [0.75, 0.0]
-    assert len(d) == 1 and d[0]["target_event_id"] == "b"
+    # temporal: provider(earlier) -> consumer(later); dependency: consumer -> provider
+    assert (t[0]["source_event_id"], t[0]["target_event_id"]) == ("a", "b")
+    assert len(d) == 1
+    assert (d[0]["source_event_id"], d[0]["target_event_id"]) == ("b", "a")
+    assert d[0]["candidate_event_id"] == t[0]["candidate_event_id"] == "a"
     with pytest.raises(ValueError):
         annotations_from_propagation(paths, window_seconds=0)

@@ -28,7 +28,10 @@ def run() -> dict:
 
     temporal = TemporalEventGraph(WINDOW_SECONDS, edge_strategy="window").build(events)
     dependency = ServiceDependencyGraph().build(dep_cfg["dependencies"])
-    paths = PropagationAnalyzer(temporal, dependency, source_severities=ERROR_LEVELS).find_propagation_paths()
+    # Failure propagation: both the originating and the affected event must be failure-level.
+    paths = PropagationAnalyzer(
+        temporal, dependency, source_severities=ERROR_LEVELS, target_severities=ERROR_LEVELS,
+    ).find_propagation_paths()
 
     return {
         "caveat": "Candidate relationships only; temporal order and configured dependencies are not causal proof.",

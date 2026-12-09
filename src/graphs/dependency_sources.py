@@ -1,18 +1,30 @@
 """Where service-dependency information comes from (convention: consumer -> provider).
 
-Two sources, both recorded in each edge's ``source`` field:
+Every edge records its provenance in the ``source`` field. Three trust tiers exist and
+must not be mixed up when interpreting results:
 
-* ``configured`` — a reviewed file (JSON or CSV). Highest trust.
-* ``inferred_from_log_messages`` — a service's log message names another known service
-  (e.g. checkout logs "Request to database timed out" => checkout -> database).
-  This is a HEURISTIC, capped at confidence 0.9, and should be reviewed by a human.
+* **Configured / trace-derived** (``configured_dependency_map``, ``trace_parent_child_call``):
+  a reviewed file or real parent->child span calls. Highest trust.
+* ``inferred_from_log_messages`` -- HEURISTIC. A service's log message *names* another known
+  service (e.g. checkout logs "Request to database timed out" => checkout -> database). A
+  mention is not proof of a call (incidental mentions, quoted hostnames, shared vocabulary).
+* ``inferred_from_request_flow`` -- HEURISTIC. Consecutive service switches inside one request
+  ID are read as caller -> callee. Order is not proof of a call: asynchronous work, concurrent
+  fan-out, retries, background jobs and request IDs shared across operations all break it.
+
+The ``confidence`` attached to heuristic edges is a saturating function of the observation
+count (``n / (n + 1)`` with a cap). It is a **ranking heuristic, not a calibrated
+probability**. Prefer trace-derived dependencies whenever they are available, and use
+``min_observations`` to drop one-off coincidences. ``is_heuristic_source`` tells the tiers apart.
 """
 from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -22,29 +34,121 @@ REQUEST_FLOW_SOURCE = "inferred_from_request_flow"
 MAX_REQUEST_FLOW_CONFIDENCE = 0.8
 MAX_INFERRED_CONFIDENCE = 0.9
 
+#: Sources whose edges are guesses from log content, not reviewed or trace-observed topology.
+HEURISTIC_SOURCES = frozenset({INFERRED_SOURCE, REQUEST_FLOW_SOURCE})
+
+
+def is_heuristic_source(source: str) -> bool:
+    """True for edges inferred from log text / request order rather than configured or traced."""
+    return source in HEURISTIC_SOURCES
+
+
+def _clean_service_name(value: Any, *, field: str, where: str) -> str:
+    """Require a string, strip it, and reject empty / whitespace-only names."""
+    if not isinstance(value, str):
+        raise ValueError(f"{where}: '{field}' must be a string, got {type(value).__name__}")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{where}: '{field}' must not be empty or whitespace-only")
+    return cleaned
+
+
+def _clean_confidence(value: Any, *, where: str) -> float:
+    """Parse a confidence from JSON (number) or CSV (text); require finite and 0 <= c <= 1."""
+    error = f"{where}: 'confidence' must be a finite number between 0 and 1, got {value!r}"
+    if isinstance(value, bool):
+        raise ValueError(error)
+    if isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError as exc:
+            raise ValueError(error) from exc
+    elif isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError(error) from exc
+    else:
+        raise ValueError(error)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        raise ValueError(error)
+    return number
+
+
+def _parse_instant(value: Any) -> datetime | None:
+    """Parse an ISO-8601 string into a timezone-aware UTC datetime, else ``None``.
+
+    Naive timestamps are rejected (``None``): without an offset they do not identify an instant
+    and cannot be compared with aware ones.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+        offset = parsed.utcoffset()
+    except (ValueError, OverflowError):
+        return None
+    if offset is None:
+        return None
+    try:
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
 
 def load_dependency_file(path: str | Path) -> list[dict[str, Any]]:
     """Load dependencies from ``.json`` (list or ``{"dependencies": [...]}``) or ``.csv``
-    (columns ``consumer,provider`` plus optional ``source,confidence``)."""
+    (columns ``consumer,provider`` plus optional ``source,confidence``).
+
+    Raises ``ValueError`` with a descriptive message for any structural problem: a JSON document
+    that is not a list/object, an object without a ``dependencies`` list, rows that are not
+    objects, blank or non-string service names, and confidences that are non-numeric, non-finite
+    or outside ``[0, 1]`` (validated identically for JSON and CSV).
+    """
     p = Path(path)
-    if p.suffix.lower() == ".json":
-        data = json.loads(p.read_text(encoding="utf-8"))
-        rows = data["dependencies"] if isinstance(data, Mapping) else data
-    elif p.suffix.lower() == ".csv":
+    suffix = p.suffix.lower()
+    if suffix == ".json":
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{p.name}: invalid JSON ({exc})") from exc
+        if isinstance(data, Mapping):
+            if "dependencies" not in data:
+                raise ValueError(f"{p.name}: JSON object must contain a 'dependencies' list")
+            rows = data["dependencies"]
+        else:
+            rows = data
+        if not isinstance(rows, list):
+            raise ValueError(
+                f"{p.name}: dependencies must be a list of objects, got {type(rows).__name__}"
+            )
+    elif suffix == ".csv":
         with p.open(newline="", encoding="utf-8") as fh:
-            rows = list(csv.DictReader(fh))
+            reader = csv.DictReader(fh)
+            fields = set(reader.fieldnames or [])
+            if not {"consumer", "provider"} <= fields:
+                raise ValueError(f"{p.name}: CSV must have 'consumer' and 'provider' columns")
+            rows = list(reader)
     else:
         raise ValueError(f"unsupported dependency file type: {p.suffix!r} (use .json or .csv)")
-    if not isinstance(rows, list):
-        raise ValueError("dependency file must contain a list of dependencies")
+
     out: list[dict[str, Any]] = []
     for i, row in enumerate(rows):
-        if not isinstance(row, Mapping) or not row.get("consumer") or not row.get("provider"):
-            raise ValueError(f"dependency row {i} needs non-empty 'consumer' and 'provider'")
-        item: dict[str, Any] = {"consumer": str(row["consumer"]).strip(), "provider": str(row["provider"]).strip()}
+        where = f"dependency row {i}"
+        if not isinstance(row, Mapping):
+            raise ValueError(f"{where}: must be an object with 'consumer' and 'provider'")
+        if "consumer" not in row or "provider" not in row:
+            raise ValueError(f"{where}: needs non-empty 'consumer' and 'provider'")
+        item: dict[str, Any] = {
+            "consumer": _clean_service_name(row["consumer"], field="consumer", where=where),
+            "provider": _clean_service_name(row["provider"], field="provider", where=where),
+        }
         item["source"] = str(row.get("source") or "configured_dependency_map")
         if row.get("confidence") not in (None, ""):
-            item["confidence"] = float(row["confidence"])
+            item["confidence"] = _clean_confidence(row["confidence"], where=where)
         out.append(item)
     return out
 
@@ -57,8 +161,11 @@ def infer_dependencies_from_messages(
 ) -> list[dict[str, Any]]:
     """Infer ``consumer -> provider`` edges from messages that name another service.
 
-    ``confidence = min(0.9, n / (n + 1))`` for n observations; ``observation_count = n``.
-    Self-mentions are ignored. Matching is case-insensitive on whole words.
+    HEURISTIC: a message that names another service is not proof that this service calls it.
+    ``confidence = min(0.9, n / (n + 1))`` for n observations is a ranking heuristic, not a
+    calibrated probability; ``observation_count = n``. Raise ``min_observations`` to drop
+    one-off incidental mentions. Self-mentions are ignored. Matching is case-insensitive on
+    whole words (``database`` does not match ``databases`` or ``database-backup``).
     """
     if min_observations < 1:
         raise ValueError("min_observations must be >= 1")
@@ -122,31 +229,46 @@ def infer_dependencies_from_request_flow(
 ) -> list[dict[str, Any]]:
     """Infer ``consumer -> provider`` edges from shared request IDs (no traces needed).
 
-    For each request ID seen in more than one service, events are ordered by timestamp and every
-    consecutive switch ``A -> B`` counts as one observation that A (earlier) invoked B (later).
-    This is a HEURISTIC: later-in-request is not proof of a call. ``confidence =
-    min(0.8, n / (n + 1))``; ``observation_count = n``. Events without a timestamp, service or
-    ID are ignored. The ID is read from the top level or from ``attributes``.
+    HEURISTIC. For each request ID, events are ordered by their real instant (timestamps are
+    parsed to timezone-aware UTC, so mixed UTC offsets and date boundaries order correctly).
+    Events sharing the *same instant* are grouped into one tier. A transition ``A -> B`` is
+    counted (one observation that A invoked B) only between two consecutive tiers that each
+    contain exactly one distinct service. Tiers with several services, and events with the same
+    timestamp, carry no precedence evidence, so no direction is invented for them (in particular
+    service-name order is never used as a tie-breaker).
+
+    Later-in-request is not proof of a call (asynchronous work, concurrent calls, retries,
+    background jobs, request IDs reused across operations); treat the result as a candidate
+    topology and prefer trace-derived dependencies when available. ``confidence =
+    min(0.8, n / (n + 1))`` is a ranking heuristic, not a calibrated probability;
+    ``observation_count = n``. Events with a missing/invalid/offset-less timestamp, or without a
+    service or request ID, are ignored. The ID is read from the top level or from ``attributes``.
     """
     if min_observations < 1:
         raise ValueError("min_observations must be >= 1")
-    flows: dict[str, list[tuple[str, str]]] = {}
+    flows: dict[str, list[tuple[datetime, str]]] = {}
     for r in events:
         if not isinstance(r, Mapping):
             continue
         attrs = r.get("attributes") if isinstance(r.get("attributes"), Mapping) else {}
         rid = r.get(id_key) or attrs.get(id_key)
-        stamp, service = r.get("timestamp_iso"), r.get("service")
-        if not (isinstance(rid, str) and rid and isinstance(stamp, str) and stamp
+        service = r.get("service")
+        instant = _parse_instant(r.get("timestamp_iso"))
+        if not (isinstance(rid, str) and rid and instant is not None
                 and isinstance(service, str) and service.strip()):
             continue
-        flows.setdefault(rid, []).append((stamp, service.strip()))
+        flows.setdefault(rid, []).append((instant, service.strip()))
     counts: Counter[tuple[str, str]] = Counter()
     for items in flows.values():
-        items.sort()
-        for (_, a), (_, b) in zip(items, items[1:]):
-            if a != b:
-                counts[(a, b)] += 1
+        tiers: dict[datetime, set[str]] = {}
+        for instant, service in items:
+            tiers.setdefault(instant, set()).add(service)
+        ordered = [tiers[k] for k in sorted(tiers)]
+        for earlier, later in zip(ordered, ordered[1:]):
+            if len(earlier) == 1 and len(later) == 1:
+                (a,), (b,) = earlier, later
+                if a != b:
+                    counts[(a, b)] += 1
     return [
         {"consumer": c, "provider": p, "source": REQUEST_FLOW_SOURCE,
          "confidence": round(min(MAX_REQUEST_FLOW_CONFIDENCE, n / (n + 1)), 6), "observation_count": n}

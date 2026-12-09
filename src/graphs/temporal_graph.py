@@ -20,13 +20,8 @@ def _get(event: Any, key: str, default: Any = None) -> Any:
     return getattr(event, key, default)
 
 
-def _timestamp(event: Any, event_id: str) -> datetime | None:
-    value = _get(event, "timestamp_iso")
-    from_iso_field = value is not None
-    if value is None:
-        value = _get(event, "timestamp")
-    if value is None:
-        return None
+def _coerce_datetime(value: Any, event_id: Any, field: str) -> datetime:
+    """Convert one timestamp value (ISO string or datetime) to a datetime, validating its zone."""
     if isinstance(value, str):
         try:
             value = datetime.fromisoformat(
@@ -36,10 +31,6 @@ def _timestamp(event: Any, event_id: str) -> datetime | None:
             raise ValueError(f"Event {event_id!r} has invalid timestamp {value!r}") from exc
     if not isinstance(value, datetime):
         raise ValueError(f"Event {event_id!r} timestamp must be datetime, ISO string, or None")
-    # Canonical timestamp_iso strings must carry an explicit UTC offset. Naive
-    # datetimes remain supported only for legacy ``timestamp`` dictionaries.
-    if from_iso_field and (value.tzinfo is None or value.utcoffset() is None):
-        raise ValueError(f"Event {event_id!r} timestamp_iso must include a UTC offset")
     try:
         offset = value.utcoffset()
     except (OverflowError, ValueError) as exc:
@@ -47,6 +38,40 @@ def _timestamp(event: Any, event_id: str) -> datetime | None:
     if value.tzinfo is not None and offset is None:
         raise ValueError(f"Event {event_id!r} has invalid timestamp timezone")
     return value
+
+
+def event_timestamp(event: Any, event_id: Any) -> datetime | None:
+    """Return the event's timestamp, or ``None`` when it has none. Raises ``ValueError`` if invalid.
+
+    ``timestamp_iso`` is the authoritative field (Member 1's canonical record contract) and must
+    carry an explicit UTC offset. The legacy ``timestamp`` field is used only when
+    ``timestamp_iso`` is absent. When *both* are present they must denote the same instant;
+    a disagreement is an error rather than a silent preference for one of them. (A naive legacy
+    value has no instant to compare, so it is ignored in favour of ``timestamp_iso``.)
+    """
+    iso_value = _get(event, "timestamp_iso")
+    legacy_value = _get(event, "timestamp")
+    if iso_value is not None:
+        stamp = _coerce_datetime(iso_value, event_id, "timestamp_iso")
+        # Canonical timestamp_iso strings must carry an explicit UTC offset.
+        if stamp.tzinfo is None or stamp.utcoffset() is None:
+            raise ValueError(f"Event {event_id!r} timestamp_iso must include a UTC offset")
+        if legacy_value is not None:
+            other = _coerce_datetime(legacy_value, event_id, "timestamp")
+            if other.utcoffset() is not None and other != stamp:
+                raise ValueError(
+                    f"Event {event_id!r} has inconsistent timestamps: timestamp_iso="
+                    f"{stamp.isoformat()!r} but timestamp={other.isoformat()!r}; "
+                    "timestamp_iso is authoritative, so both must denote the same instant"
+                )
+        return stamp
+    if legacy_value is None:
+        return None
+    # Naive datetimes remain supported only for legacy ``timestamp`` dictionaries.
+    return _coerce_datetime(legacy_value, event_id, "timestamp")
+
+
+_timestamp = event_timestamp  # backward-compatible private alias
 
 
 def _context(event: Any) -> dict[str, str]:
@@ -57,6 +82,10 @@ def _context(event: Any) -> dict[str, str]:
         if value is not None and str(value).strip():
             result[key] = str(value).strip()
     return result
+
+
+class TemporalGraphLimitError(ValueError):
+    """Raised when building the temporal graph would exceed the configured edge budget."""
 
 
 class TemporalEventGraph:
@@ -76,14 +105,33 @@ class TemporalEventGraph:
       them, which is required to detect multi-hop propagation. A finite window
       is mandatory for this strategy (it would otherwise be O(n^2) over the
       whole log).
+
+    Scaling: ``adjacent`` adds at most n-1 edges. ``window`` adds one edge per eligible
+    (earlier, later) pair inside the window, i.e. roughly ``n * d`` edges where ``d`` is the
+    mean number of events per window, so a dense burst (thousands of events inside one window)
+    grows quadratically in that burst size. ``max_edges`` is a resource guard: building stops with
+    ``TemporalGraphLimitError`` (and leaves an empty graph) instead of exhausting memory.
+    ``scripts/benchmark_temporal_window.py`` measures nodes, edges, runtime and peak memory.
+
+    ``timestamp_iso`` is the authoritative timestamp field; see ``event_timestamp``.
     """
     STRATEGIES = ("adjacent", "window")
 
-    def __init__(self, max_gap_seconds: float | None = 60.0, edge_strategy: str = "adjacent") -> None:
+    def __init__(
+        self,
+        max_gap_seconds: float | None = 60.0,
+        edge_strategy: str = "adjacent",
+        max_edges: int | None = None,
+    ) -> None:
         self._validate_gap(max_gap_seconds)
         self._validate_strategy(edge_strategy, max_gap_seconds)
+        if max_edges is not None and (
+            isinstance(max_edges, bool) or not isinstance(max_edges, int) or max_edges < 0
+        ):
+            raise ValueError("max_edges must be a non-negative integer or None")
         self.max_gap_seconds = max_gap_seconds
         self.edge_strategy = edge_strategy
+        self.max_edges = max_edges
         self.graph = nx.DiGraph()
 
     @classmethod
@@ -144,7 +192,7 @@ class TemporalEventGraph:
                 while event_id in explicit_ids or event_id in generated_ids:
                     event_id += "_generated"
                 generated_ids.add(event_id)
-            stamp = _timestamp(event, event_id)
+            stamp = event_timestamp(event, event_id)
             rows.append({
                 "id": event_id, "event": event, "stamp": stamp,
                 "index": index, "context": _context(event),
@@ -182,6 +230,7 @@ class TemporalEventGraph:
             candidate_pairs = zip(timed, timed[1:])
         else:
             candidate_pairs = self._window_pairs(timed, window)
+        added = 0  # local counter: DiGraph.number_of_edges() is O(n), too slow per edge
         for current, following in candidate_pairs:
             delta = (following["stamp"] - current["stamp"]).total_seconds()
             # Equal timestamps provide no precedence evidence.
@@ -196,6 +245,12 @@ class TemporalEventGraph:
             if any(a[k] != b[k] for k in shared_keys):
                 continue
             shared = {k: a[k] for k in shared_keys}
+            if self.max_edges is not None and added >= self.max_edges:
+                self.graph.clear()
+                raise TemporalGraphLimitError(
+                    f"temporal graph would exceed max_edges={self.max_edges}; use a smaller "
+                    "max_gap_seconds, the 'adjacent' strategy, or raise the limit"
+                )
             self.graph.add_edge(
                 current["id"], following["id"],
                 time_delta_seconds=delta,
@@ -207,6 +262,7 @@ class TemporalEventGraph:
                 candidate_relationship=True,
                 edge_strategy=strategy,
             )
+            added += 1
         return self.graph
 
     @staticmethod

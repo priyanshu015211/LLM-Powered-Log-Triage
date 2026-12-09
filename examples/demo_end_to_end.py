@@ -31,7 +31,11 @@ def run(log_path: Path, deps_path: Path, incident_id: str = "REVIEW1-INCIDENT"):
     temporal = TemporalEventGraph(WINDOW_SECONDS, edge_strategy="window").build(records)
     dep_cfg = json.loads(deps_path.read_text())
     dependency = ServiceDependencyGraph().build(dep_cfg["dependencies"])
-    paths = PropagationAnalyzer(temporal, dependency, source_severities=ERROR_LEVELS).find_propagation_paths()
+    # Failure propagation: BOTH ends must be failure-level events. Without target_severities a
+    # provider error would also be linked to later routine INFO/WARN lines of dependent services.
+    paths = PropagationAnalyzer(
+        temporal, dependency, source_severities=ERROR_LEVELS, target_severities=ERROR_LEVELS,
+    ).find_propagation_paths()
 
     temporal_ann, dependency_ann = annotations_from_propagation(paths, window_seconds=WINDOW_SECONDS)
     links = [

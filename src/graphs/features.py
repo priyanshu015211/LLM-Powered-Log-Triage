@@ -94,6 +94,10 @@ def extract_service_onset_features(
 ) -> dict[str, dict[str, Any]]:
     """Per-service failure-onset features for candidate ranking.
 
+    ``onset_rank`` is a dense, tie-aware rank of the first error instant (1 = earliest); services
+    that first fail at the same instant share a rank, and services with no timestamped error
+    have ``None``.
+
     These are *measured descriptors*, not causal claims. ``has_earlier_failing_provider``
     only says a provider of this service (consumer -> provider edge) showed an error
     strictly earlier; it does not say that provider caused this service's errors.
@@ -120,9 +124,11 @@ def extract_service_onset_features(
         if stamp is not None and (entry["first"] is None or stamp < entry["first"]):
             entry["first"] = stamp
 
-    ordered = sorted((s for s, e in stats.items() if e["first"] is not None),
-                     key=lambda s: (stats[s]["first"], s))
-    rank = {service: i + 1 for i, service in enumerate(ordered)}  # ties get distinct, stable ranks
+    # Tie-aware (dense) ranking: services whose first error is at the *same instant* share a
+    # rank. Service-name order is never used as evidence that one failed earlier.
+    distinct_onsets = sorted({e["first"] for e in stats.values() if e["first"] is not None})
+    onset_position = {stamp: i + 1 for i, stamp in enumerate(distinct_onsets)}
+    rank = {s: onset_position[e["first"]] for s, e in stats.items() if e["first"] is not None}
 
     features: dict[str, dict[str, Any]] = {}
     for service, entry in stats.items():

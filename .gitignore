@@ -40,3 +40,4 @@ Thumbs.db
 
 # Local retrieval and embedding caches
 .cache/
+/data/real_loghub/
