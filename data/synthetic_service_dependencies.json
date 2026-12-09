@@ -1,0 +1,20 @@
+{
+  "convention": "consumer_to_provider",
+  "provenance": "synthetic_configured_dependency_fixture",
+  "dependencies": [
+    {
+      "consumer": "checkout",
+      "provider": "database",
+      "source": "synthetic_configured_dependency_map",
+      "confidence": 1.0,
+      "observation_count": 0
+    },
+    {
+      "consumer": "payment",
+      "provider": "checkout",
+      "source": "synthetic_configured_dependency_map",
+      "confidence": 1.0,
+      "observation_count": 0
+    }
+  ]
+}

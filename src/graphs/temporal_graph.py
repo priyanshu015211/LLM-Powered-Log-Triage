@@ -65,11 +65,33 @@ class TemporalEventGraph:
     Temporal edges point from an earlier event to a later event. By default,
     only consecutive timestamped records no more than 60 seconds apart are
     connected. ``max_gap_seconds=None`` explicitly disables the gap limit.
+
+    Edge strategies:
+
+    * ``"adjacent"`` (default, backward compatible): link each event only to
+      the next event in sorted order.
+    * ``"window"``: link every earlier event to every strictly later event
+      within ``max_gap_seconds``. Unlike ``"adjacent"``, an unrelated event that
+      happens to sit between two related events can neither block nor bridge
+      them, which is required to detect multi-hop propagation. A finite window
+      is mandatory for this strategy (it would otherwise be O(n^2) over the
+      whole log).
     """
-    def __init__(self, max_gap_seconds: float | None = 60.0) -> None:
+    STRATEGIES = ("adjacent", "window")
+
+    def __init__(self, max_gap_seconds: float | None = 60.0, edge_strategy: str = "adjacent") -> None:
         self._validate_gap(max_gap_seconds)
+        self._validate_strategy(edge_strategy, max_gap_seconds)
         self.max_gap_seconds = max_gap_seconds
+        self.edge_strategy = edge_strategy
         self.graph = nx.DiGraph()
+
+    @classmethod
+    def _validate_strategy(cls, strategy: str, window: float | None) -> None:
+        if strategy not in cls.STRATEGIES:
+            raise ValueError(f"edge_strategy must be one of {cls.STRATEGIES}")
+        if strategy == "window" and window is None:
+            raise ValueError("edge_strategy='window' requires a finite max_gap_seconds")
 
     @staticmethod
     def _validate_gap(value: float | None) -> None:
@@ -85,10 +107,18 @@ class TemporalEventGraph:
         if not math.isfinite(normalized) or normalized < 0:
             raise ValueError(error)
 
-    def build(self, events: Sequence[Any], *, max_gap_seconds: float | None | object = _UNSET) -> nx.DiGraph:
+    def build(
+        self,
+        events: Sequence[Any],
+        *,
+        max_gap_seconds: float | None | object = _UNSET,
+        edge_strategy: str | None = None,
+    ) -> nx.DiGraph:
         # Omitted means use the constructor default; explicit None disables the gap limit.
         window = self.max_gap_seconds if max_gap_seconds is _UNSET else max_gap_seconds
+        strategy = self.edge_strategy if edge_strategy is None else edge_strategy
         self._validate_gap(window)
+        self._validate_strategy(strategy, window)
         self.graph.clear()
         if not events:
             return self.graph
@@ -148,7 +178,11 @@ class TemporalEventGraph:
             (r for r in rows if r["stamp"] is not None),
             key=lambda r: (r["stamp"], r["index"]),
         )
-        for current, following in zip(timed, timed[1:]):
+        if strategy == "adjacent":
+            candidate_pairs = zip(timed, timed[1:])
+        else:
+            candidate_pairs = self._window_pairs(timed, window)
+        for current, following in candidate_pairs:
             delta = (following["stamp"] - current["stamp"]).total_seconds()
             # Equal timestamps provide no precedence evidence.
             if delta <= 0:
@@ -171,8 +205,22 @@ class TemporalEventGraph:
                 correlation_evidence=shared,
                 temporal_order="before",
                 candidate_relationship=True,
+                edge_strategy=strategy,
             )
         return self.graph
+
+    @staticmethod
+    def _window_pairs(timed: list[dict[str, Any]], window: float | None):
+        """Yield (earlier, later) pairs whose gap is within ``window`` seconds.
+
+        ``timed`` is sorted, so a sliding start index keeps this O(n + edges).
+        """
+        start = 0
+        for j, later in enumerate(timed):
+            while start < j and (later["stamp"] - timed[start]["stamp"]).total_seconds() > window:
+                start += 1
+            for i in range(start, j):
+                yield timed[i], later
 
     def get_graph(self) -> nx.DiGraph:
         return self.graph
