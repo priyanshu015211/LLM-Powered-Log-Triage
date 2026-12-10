@@ -1,0 +1,97 @@
+{
+  "config": {
+    "edge_strategy": "window",
+    "max_gap_seconds": 60.0,
+    "max_hops": 3,
+    "source_severities": [
+      "WARN",
+      "ERROR",
+      "CRITICAL",
+      "FATAL"
+    ],
+    "target_severities": [
+      "WARN",
+      "ERROR",
+      "CRITICAL",
+      "FATAL"
+    ]
+  },
+  "counts": {
+    "candidate_source_events": 0,
+    "propagation_paths": 0,
+    "temporal_edges": 11216,
+    "temporal_nodes": 1992
+  },
+  "data_quality": {
+    "duplicate_event_ids": 0,
+    "events": 1992,
+    "invalid_event_id": 0,
+    "invalid_records": 0,
+    "invalid_service": 0,
+    "invalid_severity": 0,
+    "invalid_timestamp": 0,
+    "missing_event_id": 0,
+    "missing_service": 0,
+    "missing_severity": 1992,
+    "missing_timestamp": 0,
+    "services": [
+      "bluetooth",
+      "cups",
+      "ftpd",
+      "gdm",
+      "gdm-binary",
+      "gpm",
+      "hcid",
+      "irqbalance",
+      "kernel",
+      "klogind",
+      "login",
+      "logrotate",
+      "named",
+      "network",
+      "nfslock",
+      "portmap",
+      "random",
+      "rc",
+      "rpc.statd",
+      "rpcidmapd",
+      "sdpd",
+      "snmpd",
+      "sshd",
+      "su",
+      "sysctl",
+      "syslog",
+      "udev",
+      "xinetd"
+    ],
+    "usable_for_propagation": 1992,
+    "usable_fraction": 1.0
+  },
+  "dataset": "linux",
+  "dependencies": [],
+  "dependency_note": "heuristic inferred_from_request_flow; not confirmed service-call topology",
+  "file": "Linux_2k.log",
+  "ingest": {
+    "accounting_ok": true,
+    "blank_lines": 0,
+    "continuation_lines": 0,
+    "events": 1992,
+    "failure_reasons": {
+      "no_match": 8
+    },
+    "failures": 8,
+    "parse_warnings": {
+      "missing_severity": 1992,
+      "year_assumed": 1992
+    },
+    "parser": "linux_syslog",
+    "total_lines": 2000
+  },
+  "service_onset_features": {},
+  "severity_counts": {
+    "null": 1992
+  },
+  "sha256": "b3e20bc1afe732ab1bf3ed1de4bf9c809e4194e02f7dea911d918e5342e8e173",
+  "sha256_matches_pinned": true,
+  "sha256_pinned": "b3e20bc1afe732ab1bf3ed1de4bf9c809e4194e02f7dea911d918e5342e8e173"
+}

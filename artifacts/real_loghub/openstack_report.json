@@ -1,0 +1,85 @@
+{
+  "config": {
+    "edge_strategy": "window",
+    "max_gap_seconds": 60.0,
+    "max_hops": 3,
+    "source_severities": [
+      "WARN",
+      "ERROR",
+      "CRITICAL",
+      "FATAL"
+    ],
+    "target_severities": [
+      "WARN",
+      "ERROR",
+      "CRITICAL",
+      "FATAL"
+    ]
+  },
+  "counts": {
+    "candidate_source_events": 0,
+    "propagation_paths": 0,
+    "temporal_edges": 51835,
+    "temporal_nodes": 2000
+  },
+  "data_quality": {
+    "duplicate_event_ids": 0,
+    "events": 2000,
+    "invalid_event_id": 0,
+    "invalid_records": 0,
+    "invalid_service": 0,
+    "invalid_severity": 0,
+    "invalid_timestamp": 0,
+    "missing_event_id": 0,
+    "missing_service": 0,
+    "missing_severity": 0,
+    "missing_timestamp": 0,
+    "services": [
+      "nova-api",
+      "nova-compute",
+      "nova-scheduler"
+    ],
+    "usable_for_propagation": 2000,
+    "usable_fraction": 1.0
+  },
+  "dataset": "openstack",
+  "dependencies": [
+    {
+      "confidence": 0.8,
+      "consumer": "nova-api",
+      "observation_count": 43,
+      "provider": "nova-compute",
+      "source": "inferred_from_request_flow"
+    }
+  ],
+  "dependency_note": "heuristic inferred_from_request_flow; not confirmed service-call topology",
+  "file": "OpenStack_2k.log",
+  "ingest": {
+    "accounting_ok": true,
+    "blank_lines": 0,
+    "continuation_lines": 0,
+    "events": 2000,
+    "failure_reasons": {},
+    "failures": 0,
+    "parse_warnings": {},
+    "parser": "openstack",
+    "total_lines": 2000
+  },
+  "service_onset_features": {
+    "nova-compute": {
+      "earlier_failing_providers": [],
+      "error_event_count": 31,
+      "failing_provider_count": 0,
+      "first_error_timestamp": "2017-05-16T00:00:20.345000+00:00",
+      "has_earlier_failing_provider": false,
+      "onset_rank": 1
+    }
+  },
+  "severity_counts": {
+    "INFO": 1969,
+    "WARN": 31
+  },
+  "sha256": "025a1bc64ff5b2ef4a4bda6c4ad5c5c5f18478b71cd1ad2b0676e01625629f2f",
+  "sha256_matches_pinned": true,
+  "sha256_pinned": "025a1bc64ff5b2ef4a4bda6c4ad5c5c5f18478b71cd1ad2b0676e01625629f2f"
+}

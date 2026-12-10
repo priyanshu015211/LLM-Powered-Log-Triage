@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Iterable
 
 import networkx as nx
 
@@ -29,9 +29,48 @@ class PropagationAnalyzer:
     therefore travels provider -> consumer, opposite to dependency-edge direction.
     These are candidates, not definitive causal claims.
     """
-    def __init__(self, temporal_graph: nx.DiGraph, dependency_graph: nx.DiGraph) -> None:
+    def __init__(
+        self,
+        temporal_graph: nx.DiGraph,
+        dependency_graph: nx.DiGraph,
+        *,
+        source_severities: Iterable[str] | None = None,
+        target_severities: Iterable[str] | None = None,
+    ) -> None:
+        """``source_severities`` optionally restricts which events may *start* a
+        candidate path (e.g. ``{"ERROR", "CRITICAL", "FATAL"}``), so a benign
+        INFO record cannot be reported as the origin of a failure. ``None``
+        keeps every event eligible. Matching is case-insensitive.
+
+        ``target_severities`` does the same for the *affected* (later) event, so a
+        provider error is not linked to every routine INFO line of a busy consumer.
+        ``None`` (default) keeps every event eligible, preserving earlier behaviour.
+        """
         self.temporal_graph = temporal_graph
         self.dependency_graph = dependency_graph
+        self.source_severities = self._normalize_levels(source_severities, "source_severities")
+        self.target_severities = self._normalize_levels(target_severities, "target_severities")
+
+    @staticmethod
+    def _normalize_levels(levels: Iterable[str] | None, name: str) -> set[str] | None:
+        if levels is None:
+            return None
+        if isinstance(levels, str):
+            raise ValueError(f"{name} must be an iterable of severity names")
+        return {str(x).strip().upper() for x in levels}
+
+    def _has_level(self, event_id: Any, levels: set[str] | None) -> bool:
+        if levels is None:
+            return True
+        node = self.temporal_graph.nodes[event_id]
+        level = node.get("severity") or node.get("level")
+        return isinstance(level, str) and level.strip().upper() in levels
+
+    def _is_eligible_source(self, event_id: Any) -> bool:
+        return self._has_level(event_id, self.source_severities)
+
+    def _is_eligible_target(self, event_id: Any) -> bool:
+        return self._has_level(event_id, self.target_severities)
 
     def find_propagation_paths(self, max_hops: int = 5) -> list[dict[str, Any]]:
         if isinstance(max_hops, bool) or not isinstance(max_hops, int) or max_hops < 1:
@@ -50,6 +89,8 @@ class PropagationAnalyzer:
 
         paths: list[dict[str, Any]] = []
         for source_event, target_event, temporal_data in self.temporal_graph.edges(data=True):
+            if not self._is_eligible_source(source_event) or not self._is_eligible_target(target_event):
+                continue
             source_service = self.temporal_graph.nodes[source_event].get("service")
             target_service = self.temporal_graph.nodes[target_event].get("service")
             if not isinstance(source_service, str) or not source_service.strip():
