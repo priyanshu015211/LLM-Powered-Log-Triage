@@ -1,0 +1,10 @@
+numpy>=1.24
+scikit-learn>=1.3
+pyyaml>=6.0
+tzdata>=2023.3
+
+[dev]
+pytest>=7.4
+
+[embeddings]
+sentence-transformers>=2.2

@@ -1,4 +1,4 @@
-# Regenerates the HDFS_2k and BGL_2k reports with the CURRENT code (run from the member1_log_intel folder,
+# Regenerates the HDFS_2k and BGL_2k reports with the CURRENT code (run from the log_intel folder,
 # venv active, datasets downloaded into .\data). Stops at the first failure.
 $ErrorActionPreference = "Stop"
 $sha = (git rev-parse HEAD) 2>$null

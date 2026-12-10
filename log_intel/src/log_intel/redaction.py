@@ -1,5 +1,4 @@
 """Secret / PII redaction applied at the ingestion boundary, with a fail-closed leak scan.
-
 Design
 ------
 * Every physical line is redacted BEFORE parsing, so message, raw, extra, templates, event IDs,
@@ -15,34 +14,28 @@ Design
 * After all artifacts are written the pipeline re-scans them (`scan_file`). Redaction must be
   idempotent, so any string that the redactor would still change is a leak -> the run FAILS CLOSED
   (offending artifacts deleted, status `failed_redaction_check`, exit code 3).
-
 Honest limits: heuristics, not a guarantee. Unquoted credential values containing spaces cannot be
 delimited (only the first token is replaced); free-text secrets with no recognisable key or shape
 are not detected; credential-looking keys over-redact (e.g. `tokens: 5`) - use `allow_keys`.
 Always review a sample of the output before sharing artifacts, and keep the original logs access-controlled.
 """
 from __future__ import annotations
-
 import re
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Pattern, Tuple
-
 PLACEHOLDER = "[REDACTED:{}]"
 PLACEHOLDER_PREFIX = "[REDACTED:"
 MAX_PEM_LINES = 500          # threshold for logging long PEM blocks (stream continues discarding until END)
-
 _PEM_KIND = r"PRIVATE KEY(?: BLOCK)?"
 _PEM_BEGIN = re.compile(rf"-----BEGIN [A-Z0-9 ]*{_PEM_KIND}-----")
 _PEM_END = re.compile(rf"-----END [A-Z0-9 ]*{_PEM_KIND}-----")
 _PEM_FULL = re.compile(rf"-----BEGIN [A-Z0-9 ]*{_PEM_KIND}-----[\s\S]*?-----END [A-Z0-9 ]*{_PEM_KIND}-----")
-
 _CRED_WORDS = (r"(?:password|passwd|passphrase|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key|"
                r"private[_\-]?key|authorization|credentials?|session[_\-]?id|sessionid|cookie)")
 _KEY_BODY = rf"[\w.\-]*?{_CRED_WORDS}[\w.\-]*"
 _KV = re.compile(rf"(?<![\w.\-])(?P<key>{_KEY_BODY})(?P<sep>[\"']?[ \t]*(?:=>|[:=])[ \t]*)", re.I)
 _KEY_ONLY = re.compile(rf"^{_KEY_BODY}$", re.I)
 _AUTH_VALUE = re.compile(r"[A-Za-z]+[ \t]+[^\s\"']+")
-
 _BUILTIN: List[Tuple[str, str]] = [
     ("jwt", r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b"),
     ("bearer_token", r"(?i)\b(?:bearer|basic)[ \t]+[A-Za-z0-9\-._~+/]{8,}=*"),
@@ -55,12 +48,8 @@ _BUILTIN: List[Tuple[str, str]] = [
     ("email", r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
 ]
 _IPV4 = ("ip_address", r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
-
-
 class RedactionError(ValueError):
     pass
-
-
 def _balanced_end(text: str, i: int) -> int:
     """Index just past the {..} / [..] block starting at i (string-aware); len(text) if unterminated."""
     depth, j, n = 0, i, len(text)
@@ -78,8 +67,6 @@ def _balanced_end(text: str, i: int) -> int:
                 return j + 1
         j += 1
     return n
-
-
 class Redactor:
     def __init__(self, redact_ips: bool = False, extra_patterns: Optional[List[Dict[str, str]]] = None,
                  allow_keys: Optional[Iterable[str]] = None):
@@ -101,11 +88,9 @@ class Redactor:
             ph = PLACEHOLDER.format(n)
             if self.redact(ph)[0] != ph:
                 raise RedactionError(f"redaction pattern {n!r} matches its own placeholder; fix the regex")
-
     # ----------------------------------------------------------------- key/value credentials
     def is_sensitive_key(self, key: str) -> bool:
         return bool(_KEY_ONLY.match(key)) and key.lower() not in self.allow_keys
-
     @staticmethod
     def _value_end(text: str, i: int, key: str, json_ctx: bool = False) -> Tuple[int, Optional[str]]:
         n = len(text)
@@ -136,7 +121,6 @@ class Redactor:
         while j < n and not text[j].isspace() and text[j] not in stop:
             j += 1
         return j, None
-
     def _redact_kv(self, text: str, counts: Counter) -> str:
         res, pos = [], 0
         while True:
@@ -165,7 +149,6 @@ class Redactor:
             counts["secret_kv"] += 1
             pos = vend
         return "".join(res)
-
     # ----------------------------------------------------------------- text
     def _apply(self, text: str, counts: Counter) -> str:
         text, n = _PEM_FULL.subn(PLACEHOLDER.format("private_key"), text)
@@ -181,25 +164,20 @@ class Redactor:
             if k:
                 counts[name] += k
         return self._redact_kv(text, counts)
-
     def redact(self, text: str) -> Tuple[str, Counter]:
         """Stateless: for a single string (an unterminated PEM block is cut to the end of the string)."""
         counts: Counter = Counter()
         return self._apply(text, counts), counts
-
     def new_stream(self) -> "RedactionStream":
         return RedactionStream(self)
-
     # ----------------------------------------------------------------- JSON
     def redact_json(self, obj: Any) -> Tuple[Any, Counter]:
         counts: Counter = Counter()
         return self._walk(obj, counts, False, stream=None), counts
-
     def redact_json_stream(self, obj: Any, stream: "RedactionStream") -> Tuple[Any, Counter]:
         """Stateful JSON redaction preserving multi-record PEM state across JSONL lines."""
         counts: Counter = Counter()
         return self._walk(obj, counts, False, stream=stream), counts
-
     def _apply_stream_text(self, text: str, counts: Counter, stream: Optional["RedactionStream"]) -> str:
         if stream is None:
             return self._apply(text, counts)
@@ -224,7 +202,6 @@ class Redactor:
             counts["private_key"] += 1
             stream.in_pem, stream.pem_lines = True, 0
         return self._apply(out, counts)
-
     def _walk(self, o: Any, counts: Counter, sensitive: bool,
               stream: Optional["RedactionStream"] = None) -> Any:
         if sensitive and o not in (None, "", [], {}) and not (isinstance(o, str) and o.startswith(PLACEHOLDER_PREFIX)):
@@ -244,7 +221,6 @@ class Redactor:
         if isinstance(o, str):
             return self._apply_stream_text(o, counts, stream)
         return o
-
     # ----------------------------------------------------------------- leak scan (post-persistence)
     def _scan_obj(self, o: Any, key_sensitive: bool = False, numeric: bool = True) -> int:
         if isinstance(o, dict):
@@ -259,7 +235,6 @@ class Redactor:
         if numeric and key_sensitive and isinstance(o, (int, float)) and not isinstance(o, bool):
             return 1
         return 0
-
     def scan_file(self, path: str, numeric: bool = True) -> int:
         """Number of residual (still-redactable) values in a text artifact. 0 = clean. Never returns secrets.
         numeric=False skips the 'number under a credential-looking key' rule (for metadata artifacts whose
@@ -268,12 +243,21 @@ class Redactor:
         total = 0
         with open(path, encoding="utf-8") as fh:
             if path.endswith(".jsonl"):
+                # First scan the physical JSONL lines with a single stream. This catches a PEM
+                # block whose BEGIN/body/END records span multiple JSON objects.
+                # Then scan decoded values statelessly to catch JSON-escaped content and secrets
+                # hidden by JSON escaping. Neither pass emits the secret value.
+                stream = self.new_stream()
                 for line in fh:
                     if line.strip():
+                        physical = line.rstrip("\r\n")
+                        streamed, _ = stream.redact(physical)
+                        total += int(streamed != physical)
                         try:
                             total += self._scan_obj(json.loads(line), False, numeric)
                         except json.JSONDecodeError:
-                            total += 0 if self.redact(line)[0] == line else 1
+                            # The streaming pass already inspected the raw line.
+                            pass
             elif path.endswith(".json"):
                 try:
                     total += self._scan_obj(json.load(fh), False, numeric)
@@ -287,16 +271,12 @@ class Redactor:
                     out, _ = stream.redact(l)
                     total += 0 if out == l else 1
         return total
-
-
 class RedactionStream:
     """Per-input redaction state (multi-line PEM blocks)."""
-
     def __init__(self, redactor: Redactor):
         self.r = redactor
         self.in_pem = False
         self.pem_lines = 0
-
     def redact(self, line: str) -> Tuple[str, Counter]:
         counts: Counter = Counter()
         if self.in_pem:

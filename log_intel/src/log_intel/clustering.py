@@ -1,18 +1,13 @@
 """Semantic clustering of template embeddings (deterministic given config+seed).
-
 Cluster IDs are relabelled by first appearance in template order, so reruns
 give identical IDs. ``-1`` always means *noise* (DBSCAN only).
 """
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
+import math
 from typing import Any, Dict, List, Optional, Sequence
-
 import numpy as np
-
 METHODS = ("agglomerative", "dbscan", "kmeans")
-
-
 @dataclass
 class ClusterConfig:
     method: str = "agglomerative"
@@ -22,24 +17,31 @@ class ClusterConfig:
     eps: float = 0.4                    # dbscan
     min_samples: int = 2                # dbscan
     seed: int = 42
-
     def validate(self) -> "ClusterConfig":
         if self.method not in METHODS:
             raise ValueError(f"clustering.method must be one of {METHODS}")
-        if self.method == "kmeans" and not self.n_clusters:
-            raise ValueError("kmeans requires n_clusters")
-        if self.method == "agglomerative" and self.n_clusters is None and not (self.distance_threshold > 0):
-            raise ValueError("agglomerative requires distance_threshold > 0 or n_clusters")
         if self.linkage not in ("average", "complete", "single"):
             raise ValueError("linkage must be average|complete|single (cosine needs non-ward)")
-        if self.method == "dbscan" and (self.eps <= 0 or self.min_samples < 1):
-            raise ValueError("dbscan requires eps > 0 and min_samples >= 1")
+        if self.n_clusters is not None and (type(self.n_clusters) is not int or self.n_clusters < 1):
+            raise ValueError("clustering.n_clusters must be a positive integer or null")
+        if type(self.seed) is not int:
+            raise ValueError("clustering.seed must be an integer")
+        for name in ("distance_threshold", "eps"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"clustering.{name} must be a finite number")
+        if self.method == "kmeans" and self.n_clusters is None:
+            raise ValueError("kmeans requires n_clusters")
+        if self.method == "agglomerative" and self.n_clusters is None and self.distance_threshold <= 0:
+            raise ValueError("agglomerative requires distance_threshold > 0 or n_clusters")
+        if self.method == "dbscan":
+            if self.eps <= 0:
+                raise ValueError("dbscan requires finite eps > 0")
+            if type(self.min_samples) is not int or self.min_samples < 1:
+                raise ValueError("dbscan requires min_samples to be a positive integer")
         return self
-
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
-
-
 def _relabel(labels: np.ndarray) -> np.ndarray:
     mapping: Dict[int, int] = {}
     out = np.empty_like(labels)
@@ -51,11 +53,8 @@ def _relabel(labels: np.ndarray) -> np.ndarray:
             mapping[lab] = len(mapping)
         out[i] = mapping[lab]
     return out
-
-
 def fit_clusters(X: np.ndarray, cfg: ClusterConfig):
     """Cluster X. Returns (labels, core_idx): core_idx = indices of DBSCAN core samples (else None).
-
     Zero-norm embeddings (no usable text signal) cannot be compared by cosine distance; they are set
     aside: each becomes its own singleton cluster (DBSCAN: noise -1) instead of crashing."""
     cfg.validate()
@@ -83,12 +82,8 @@ def fit_clusters(X: np.ndarray, cfg: ClusterConfig):
             out[i] = nxt
             nxt += 1
     return _relabel(out), core
-
-
 def cluster_embeddings(X: np.ndarray, cfg: ClusterConfig) -> np.ndarray:
     return fit_clusters(X, cfg)[0]
-
-
 def _cluster_usable(X: np.ndarray, cfg: ClusterConfig):
     n = X.shape[0]
     if n == 1 and cfg.method != "dbscan":
@@ -106,8 +101,6 @@ def _cluster_usable(X: np.ndarray, cfg: ClusterConfig):
     from sklearn.cluster import DBSCAN
     db = DBSCAN(eps=cfg.eps, min_samples=cfg.min_samples, metric="cosine").fit(X)
     return np.asarray(db.labels_, dtype=int), np.asarray(db.core_sample_indices_, dtype=int)
-
-
 def summarize_clusters(template_rows: Sequence[Dict], labels: np.ndarray, X: np.ndarray) -> List[Dict]:
     """One record per cluster (noise reported as cluster_id -1)."""
     groups: Dict[int, List[int]] = {}

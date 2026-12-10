@@ -1,31 +1,22 @@
 """Validated YAML configuration."""
 from __future__ import annotations
-
 import copy
 import math
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Dict, List, Optional
-
 import yaml
-
 from .clustering import ClusterConfig
 from .redaction import Redactor, RedactionError
 from .splits import GROUP_KEYS, _check_ratios, check_positive_int
 from .timeutil import NAIVE_POLICIES, resolve_tz
-
-
 class ConfigError(ValueError):
     pass
-
-
 @dataclass
 class InputConfig:
     paths: List[str] = field(default_factory=list)
     format: str = "auto"
     dataset: str = "dataset"
     encoding: str = "utf-8"
-
-
 @dataclass
 class ParsingConfig:
     naive_timestamp_policy: str = "assume_tz"
@@ -36,21 +27,15 @@ class ParsingConfig:
     max_year: int = 2100
     max_line_length: int = 100_000
     max_failure_rate: float = 0.2          # above this -> status ok_with_warnings
-
-
 @dataclass
 class DedupeConfig:
     policy: str = "keep_flagged"           # keep_flagged | drop | off
-
-
 @dataclass
 class EmbeddingConfig:
     type: str = "tfidf_svd"
     params: Dict[str, Any] = field(default_factory=dict)
     fallback: Optional[str] = "tfidf_svd"  # used if primary raises EmbeddingError; null = fail hard
     fallback_params: Dict[str, Any] = field(default_factory=dict)   # params for the fallback embedder
-
-
 @dataclass
 class LabelsConfig:
     path: Optional[str] = None
@@ -58,8 +43,6 @@ class LabelsConfig:
     line_column: Optional[str] = "LineId"
     event_id_column: Optional[str] = None  # globally unique join (safest, required-or-file_column for >1 input file)
     file_column: Optional[str] = None      # CSV column holding the source file base name -> join on (file, line)
-
-
 @dataclass
 class SplitConfig:
     enabled: bool = False
@@ -68,23 +51,17 @@ class SplitConfig:
     ratios: List[float] = field(default_factory=lambda: [0.7, 0.15, 0.15])
     window_seconds: int = 300
     line_block: int = 1000
-
-
 @dataclass
 class EvaluationConfig:
     # Optional: choose clustering.distance_threshold on the VALIDATION split (agglomerative only),
     # then report TEST metrics once. Empty list => use clustering.distance_threshold as given.
     tune_thresholds: List[float] = field(default_factory=list)
-
-
 @dataclass
 class RedactionConfig:
     enabled: bool = True
     redact_ips: bool = False
     extra_patterns: List[Dict[str, str]] = field(default_factory=list)   # [{name: ..., regex: ...}]
     allow_keys: List[str] = field(default_factory=list)   # credential-looking keys that are NOT secret (e.g. token_count)
-
-
 @dataclass
 class PipelineConfig:
     output_dir: str = "runs/latest"
@@ -98,10 +75,25 @@ class PipelineConfig:
     splits: SplitConfig = field(default_factory=SplitConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
     redaction: RedactionConfig = field(default_factory=RedactionConfig)
-
     def validate(self) -> "PipelineConfig":
-        if not self.input.paths:
-            raise ConfigError("input.paths must list at least one file")
+        if (not isinstance(self.input.paths, list) or not self.input.paths
+                or any(not isinstance(path, str) or not path.strip() for path in self.input.paths)):
+            raise ConfigError("input.paths must be a non-empty list of path strings")
+        # source_file is the basename in the canonical event schema and is part of event_id.
+        # Different directories containing the same basename can otherwise collide.
+        seen_basenames: Dict[str, str] = {}
+        for input_path in self.input.paths:
+            normalized_path = str(input_path).replace("\\", "/").rstrip("/")
+            basename = normalized_path.rsplit("/", 1)[-1].casefold()
+            if not basename:
+                raise ConfigError(f"input path has no filename: {input_path!r}")
+            previous = seen_basenames.get(basename)
+            if previous is not None:
+                raise ConfigError(
+                    "input files must have unique basenames because source_file is part of event_id: "
+                    f"{previous!r} and {input_path!r} both use {basename!r}"
+                )
+            seen_basenames[basename] = str(input_path)
         if self.parsing.naive_timestamp_policy not in NAIVE_POLICIES:
             raise ConfigError(f"parsing.naive_timestamp_policy must be one of {NAIVE_POLICIES}")
         try:
@@ -155,7 +147,6 @@ class PipelineConfig:
         except RedactionError as exc:
             raise ConfigError(str(exc))
         return self
-
     def to_dict(self) -> Dict[str, Any]:
         def conv(o):
             if is_dataclass(o):
@@ -166,8 +157,6 @@ class PipelineConfig:
                 return {k: conv(v) for k, v in o.items()}
             return o
         return conv(self)
-
-
 def _build(cls, data: Dict[str, Any], path: str = ""):
     if not isinstance(data, dict):
         raise ConfigError(f"{path or 'config'} must be a mapping")
@@ -183,12 +172,8 @@ def _build(cls, data: Dict[str, Any], path: str = ""):
         else:
             kwargs[k] = v
     return cls(**kwargs)
-
-
 def config_from_dict(data: Dict[str, Any]) -> PipelineConfig:
     return _build(PipelineConfig, copy.deepcopy(data)).validate()
-
-
 def load_config(path: str, overrides: Optional[Dict[str, Any]] = None) -> PipelineConfig:
     with open(path, encoding="utf-8") as fh:
         data = yaml.safe_load(fh) or {}
