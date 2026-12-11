@@ -1,0 +1,3 @@
+2026-12-11 12:00:00 [ERROR] database: Connection pool exhausted
+2026-12-11 12:00:01 [ERROR] checkout: Request to database timed out
+2026-12-11 12:00:02 [WARN] checkout: Checkout request failed

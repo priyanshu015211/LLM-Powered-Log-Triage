@@ -845,41 +845,43 @@ def filter_experiments(
 
 
 def compute_overview_counts(snapshot: DashboardSnapshot) -> dict[str, Any]:
-    """Aggregate overview counts without dropping failed or corrupted experiments."""
+    """Aggregate all run statuses but count RCA metrics only from integrity-verified runs."""
     exps = snapshot.experiments
-    verified_ok = sum(1 for e in exps if e.verification and e.verification.get("ok") is True)
-    verified_failed = sum(1 for e in exps if e.verification and e.verification.get("ok") is False)
+    verified_exps = [e for e in exps if e.verification and e.verification.get("ok") is True]
+    unverified_exps = [e for e in exps if not (e.verification and e.verification.get("ok") is True)]
 
-    rca_list = [
-        e.metrics["rca_metrics"]
-        for e in exps
-        if isinstance(e.metrics.get("rca_metrics"), dict)
-    ]
-    total_eval_cases = sum(r["n_incidents"] for r in rca_list if isinstance(r.get("n_incidents"), int))
-    total_succeeded = sum(r["n_succeeded"] for r in rca_list if isinstance(r.get("n_succeeded"), int))
-    total_failed = sum(r["n_failed"] for r in rca_list if isinstance(r.get("n_failed"), int))
+    def aggregate(records: list[ExperimentRecord]) -> dict[str, Any]:
+        rows = [e.metrics["rca_metrics"] for e in records if isinstance(e.metrics.get("rca_metrics"), dict)]
+        def total(key: str) -> int | None:
+            values = [r.get(key) for r in rows]
+            values = [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+            return sum(values) if values else None
+        cases, succeeded, failed = total("n_incidents"), total("n_succeeded"), total("n_failed")
+        scored, scoring_failed = total("n_scored"), total("n_scoring_failed")
+        return {"cases": cases, "succeeded": succeeded, "failed": failed, "scored": scored,
+                "scoring_failed": scoring_failed,
+                "success_rate": succeeded / cases if cases and succeeded is not None else None,
+                "failure_rate": failed / cases if cases and failed is not None else None}
 
-    scored_vals = [r["n_scored"] for r in rca_list if isinstance(r.get("n_scored"), int)]
-    scoring_fail_vals = [r["n_scoring_failed"] for r in rca_list if isinstance(r.get("n_scoring_failed"), int)]
-
+    trusted, untrusted = aggregate(verified_exps), aggregate(unverified_exps)
     return {
         "total_experiments": len(exps),
         "completed": sum(1 for e in exps if e.status == "completed"),
         "partial_failure": sum(1 for e in exps if e.status == "partial_failure"),
         "failed": sum(1 for e in exps if e.status == "failed"),
         "corrupted_or_incomplete": sum(1 for e in exps if e.status in {"corrupted", "incomplete"}),
-        "verified_ok": verified_ok,
-        "verified_failed": verified_failed,
+        "verified_ok": len(verified_exps),
+        "verified_failed": sum(1 for e in exps if e.verification and e.verification.get("ok") is False),
+        "unverified_experiments": len(unverified_exps),
         "dataset_classification": snapshot.dataset_classification,
-        "total_eval_cases": total_eval_cases if rca_list else None,
-        "total_predictions_succeeded": total_succeeded if rca_list else None,
-        "total_predictions_failed": total_failed if rca_list else None,
-        "total_cases_scored": sum(scored_vals) if scored_vals else None,
-        "total_scoring_failures": sum(scoring_fail_vals) if scoring_fail_vals else None,
-        "overall_prediction_success_rate": (
-            (total_succeeded / total_eval_cases) if (rca_list and total_eval_cases > 0) else None
-        ),
-        "overall_prediction_failure_rate": (
-            (total_failed / total_eval_cases) if (rca_list and total_eval_cases > 0) else None
-        ),
+        "total_eval_cases": trusted["cases"],
+        "total_predictions_succeeded": trusted["succeeded"],
+        "total_predictions_failed": trusted["failed"],
+        "total_cases_scored": trusted["scored"],
+        "total_scoring_failures": trusted["scoring_failed"],
+        "overall_prediction_success_rate": trusted["success_rate"],
+        "overall_prediction_failure_rate": trusted["failure_rate"],
+        "unverified_eval_cases": untrusted["cases"],
+        "unverified_predictions_succeeded": untrusted["succeeded"],
+        "unverified_predictions_failed": untrusted["failed"],
     }
