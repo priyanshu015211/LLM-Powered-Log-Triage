@@ -1,0 +1,104 @@
+{
+  "dataset_id": "signal-showcase",
+  "synthetic": true,
+  "purpose": "Offline teaching comparison after an evidence-based investigation; not a real incident or benchmark.",
+  "ground_truth_loaded_by_application": false,
+  "generator": "python -m scripts.generate_signal_showcase",
+  "record_count": 474,
+  "time_range_utc": {
+    "start": "2026-12-03T10:00:00Z",
+    "end": "2026-12-03T10:18:04Z"
+  },
+  "expected_default_detector": {
+    "gap_seconds": 45,
+    "min_signals": 3,
+    "candidate_count": 6
+  },
+  "scenarios": [
+    {
+      "scenario_id": "SHOWCASE-01",
+      "title": "Database connection pool exhaustion",
+      "first_signal": "2026-12-03T10:01:00Z",
+      "last_signal": "2026-12-03T10:01:40Z",
+      "recovery_complete": "2026-12-03T10:02:20Z",
+      "designed_fault_service": "database",
+      "affected_consumer": "api",
+      "expected_signal_count": 8,
+      "expected_error_count": 4,
+      "expected_detection_severity": "High",
+      "designed_explanation": "The designed cause is connection pool exhaustion associated with long-held leases.",
+      "alternative_to_consider": "Slow database execution could also retain connections; inspect lease and query timing."
+    },
+    {
+      "scenario_id": "SHOWCASE-02",
+      "title": "Cache eviction pressure",
+      "first_signal": "2026-12-03T10:04:00Z",
+      "last_signal": "2026-12-03T10:04:40Z",
+      "recovery_complete": "2026-12-03T10:05:20Z",
+      "designed_fault_service": "cache",
+      "affected_consumer": "auth",
+      "expected_signal_count": 8,
+      "expected_error_count": 3,
+      "expected_detection_severity": "Medium",
+      "designed_explanation": "The designed cause is cache memory pressure and eviction of frequently accessed session keys.",
+      "alternative_to_consider": "Network delay can also cause slow cache access; compare memory, eviction and client timing."
+    },
+    {
+      "scenario_id": "SHOWCASE-03",
+      "title": "Authentication signing-key mismatch",
+      "first_signal": "2026-12-03T10:07:00Z",
+      "last_signal": "2026-12-03T10:07:40Z",
+      "recovery_complete": "2026-12-03T10:08:20Z",
+      "designed_fault_service": "auth",
+      "affected_consumer": "api",
+      "expected_signal_count": 8,
+      "expected_error_count": 3,
+      "expected_detection_severity": "Medium",
+      "designed_explanation": "The designed cause is a stale verifier key set during signing-key rotation.",
+      "alternative_to_consider": "Invalid client tokens can produce similar rejections; logs alone do not establish an attack."
+    },
+    {
+      "scenario_id": "SHOWCASE-04",
+      "title": "DNS resolver timeouts",
+      "first_signal": "2026-12-03T10:10:00Z",
+      "last_signal": "2026-12-03T10:10:40Z",
+      "recovery_complete": "2026-12-03T10:11:20Z",
+      "designed_fault_service": "dns",
+      "affected_consumer": "api",
+      "expected_signal_count": 8,
+      "expected_error_count": 4,
+      "expected_detection_severity": "High",
+      "designed_explanation": "The designed cause is an unavailable or unresponsive DNS upstream.",
+      "alternative_to_consider": "A network interruption could affect both DNS and application traffic; compare failure stages."
+    },
+    {
+      "scenario_id": "SHOWCASE-05",
+      "title": "Queue backlog and publisher rejection",
+      "first_signal": "2026-12-03T10:13:00Z",
+      "last_signal": "2026-12-03T10:13:40Z",
+      "recovery_complete": "2026-12-03T10:14:20Z",
+      "designed_fault_service": "queue",
+      "affected_consumer": "api",
+      "expected_signal_count": 8,
+      "expected_error_count": 4,
+      "expected_detection_severity": "High",
+      "designed_explanation": "The designed cause is stalled consumption followed by queue capacity exhaustion.",
+      "alternative_to_consider": "A producer traffic spike could also fill the queue; inspect arrival and acknowledgement rates."
+    },
+    {
+      "scenario_id": "SHOWCASE-06",
+      "title": "Worker heap exhaustion",
+      "first_signal": "2026-12-03T10:16:00Z",
+      "last_signal": "2026-12-03T10:16:40Z",
+      "recovery_complete": "2026-12-03T10:17:20Z",
+      "designed_fault_service": "worker",
+      "affected_consumer": "queue",
+      "expected_signal_count": 8,
+      "expected_error_count": 4,
+      "expected_detection_severity": "Critical",
+      "designed_explanation": "The designed cause is worker heap exhaustion followed by process termination.",
+      "alternative_to_consider": "A single oversized job and a gradual memory leak require different fixes; inspect allocation history."
+    }
+  ],
+  "telemetry_sha256": "da2adb9442877e870723fcf861f232a18e91baa2d378e2f8f3a20efae2a72037"
+}

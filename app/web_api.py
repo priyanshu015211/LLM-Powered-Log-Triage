@@ -142,6 +142,12 @@ def _artifact_name(path: Path) -> str:
 
 
 def _recovery(dataset_id: str, *, smaller: bool = False) -> str:
+    if dataset_id == 'signal-showcase':
+        return ('Restore data/demo_incidents/signal_showcase.jsonl from the signal-showcase update, '
+                'then retry. This synthetic fixture contains explicit triage signals; its answer key is not needed by the app.')
+    if dataset_id == 'incident-lab':
+        return ('Restore data/demo_incidents/incident_lab.jsonl from the incident-lab update, '
+                'then retry. This is a bundled synthetic fixture; its answer key is not needed by the app.')
     if dataset_id == 'rcaeval-pilot':
         if smaller:
             return ('Prepare a smaller RCAEval time window, keeping its logs, dependencies and '
@@ -273,7 +279,7 @@ def full_state(kind: str) -> str:
 
 @app.get('/api/datasets')
 def datasets():
-    return [{'id': 'presentation-demo', 'label': 'Presentation incidents (synthetic)', 'state': 'synthetic', 'source': None, 'lines': 122}, {'id': 'demo', 'label': 'Synthetic incident practice', 'state': 'synthetic', 'source': None, 'lines': 10}] + ([{'id': 'rcaeval-pilot', 'label': 'RCAEval prepared pilot', 'state': 'prepared', 'source': 'https://huggingface.co/datasets/phamquiluan/RCAEval', 'lines': None}] if (ROOT / 'data/rcaeval_prepared/incident_001/normalized_logs.jsonl').is_file() else []) + [{'id': kind, 'label': name, 'state': full_state(kind), 'source': URLS[kind], 'lines': 2000}
+    return [{'id': 'signal-showcase', 'label': 'Signal showcase — 6 scenarios (synthetic)', 'state': 'synthetic', 'source': None, 'lines': 474}, {'id': 'incident-lab', 'label': 'Incident lab — 12 scenarios (synthetic)', 'state': 'synthetic', 'source': None, 'lines': 956}, {'id': 'presentation-demo', 'label': 'Presentation incidents (synthetic)', 'state': 'synthetic', 'source': None, 'lines': 122}, {'id': 'demo', 'label': 'Synthetic incident practice', 'state': 'synthetic', 'source': None, 'lines': 10}] + ([{'id': 'rcaeval-pilot', 'label': 'RCAEval prepared pilot', 'state': 'prepared', 'source': 'https://huggingface.co/datasets/phamquiluan/RCAEval', 'lines': None}] if (ROOT / 'data/rcaeval_prepared/incident_001/normalized_logs.jsonl').is_file() else []) + [{'id': kind, 'label': name, 'state': full_state(kind), 'source': URLS[kind], 'lines': 2000}
             for kind, name in NAMES.items()] + [
             {'id': f'{kind}-excerpt', 'label': f'{name} excerpt', 'state': 'excerpt', 'source': URLS[kind],
              'lines': 1 if kind == 'openstack' else 2} for kind, name in NAMES.items()]
@@ -291,6 +297,26 @@ def _verified_full(kind: str, data: bytes) -> dict[str, Any]:
 
 @app.get('/api/datasets/{dataset_id}')
 def dataset(dataset_id: str):
+    if dataset_id == 'signal-showcase':
+        path = ROOT / 'data/demo_incidents/signal_showcase.jsonl'
+        payload = _parse_dataset(_read_dataset_file(path, dataset_id), path, dataset_id, 'jsonl', 2026)
+        payload['report']['dependency_note'] = (
+            'Heuristic transitions inferred from shared request IDs in synthetic showcase logs. '
+            'These are not captured traces, verified service calls, or causal proof.')
+        return register({**payload, 'dataset_id': dataset_id,
+                         'name': 'Signal showcase — 6 scenarios (synthetic)',
+                         'state': 'synthetic', 'source': None, 'is_synthetic': True,
+                         'data_type': 'synthetic triage-signal demonstration logs; not actual company incidents'})
+    if dataset_id == 'incident-lab':
+        path = ROOT / 'data/demo_incidents/incident_lab.jsonl'
+        payload = _parse_dataset(_read_dataset_file(path, dataset_id), path, dataset_id, 'jsonl', 2026)
+        payload['report']['dependency_note'] = (
+            'Heuristic transitions inferred from shared request IDs in synthetic logs. '
+            'These are not captured traces, verified service calls, or causal proof.')
+        return register({**payload, 'dataset_id': dataset_id,
+                         'name': 'Incident lab — 12 scenarios (synthetic)',
+                         'state': 'synthetic', 'source': None, 'is_synthetic': True,
+                         'data_type': 'synthetic multi-incident demonstration logs; not actual company incidents'})
     if dataset_id == 'presentation-demo':
         path = ROOT / 'data/demo_incidents/presentation.log'
         payload = _parse_dataset(_read_dataset_file(path, dataset_id), path, dataset_id, 'project', 2026)
