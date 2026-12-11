@@ -1,0 +1,226 @@
+{
+  "update": "Tracework Signal Studio",
+  "cumulative_baseline": "Tracework-Premium-UI-Fix.zip",
+  "includes_previous_update": "Tracework-Charts-Incident-Lab-Update.zip",
+  "backend": {
+    "passed": 58,
+    "dependency_deprecation_warnings": 2,
+    "command": "python -m pytest -q tests/test_signal_showcase.py tests/test_incident_lab.py tests/test_web_api.py tests/test_dataset_diagnostics.py tests/test_incident_detection.py tests/test_investigation_api.py"
+  },
+  "browser": {
+    "checks_passed": 13,
+    "checks": [
+      "The real HTTP application loads signal and studio assets with its CSP enabled",
+      "The genuine Linux excerpt retains missing severity, shows zero explicit signals and offers the showcase action",
+      "The showcase loads 474 synthetic records; every service signal count, error/warning split and first/last time agrees with original events",
+      "Signal modes, event inspection and keyboard log drilldown use exact source records and clear stale filters",
+      "A pending source switch discards a late signal-detection response without creating or selecting a stale case",
+      "Investigate opens the real matching detected case, marks it Investigating, and reuses the same case on repeat",
+      "Default discovery finds six cases without duplicates; distinct retrieved evidence builds a real local package",
+      "Reordered activity charts retain exact source-derived time bins",
+      "Warning-only signals open and reuse an explicit manual case without inventing a detected incident",
+      "Archived OpenStack signals retain aggregate counts without enabling unavailable raw-event actions",
+      "The chosen bundled source survives reload and saved cases survive source changes",
+      "Overview, incidents, topology and investigation fit320/390/820/1440px without page-level horizontal overflow",
+      "No uncaught JavaScript errors, failed assets or model-provider calls were observed"
+    ],
+    "dimensions": [
+      {
+        "view": "overview",
+        "width": 1440,
+        "scroll": 1440,
+        "height": 2051
+      },
+      {
+        "view": "incidents",
+        "width": 1440,
+        "scroll": 1440,
+        "height": 1851
+      },
+      {
+        "view": "evidence",
+        "width": 1440,
+        "scroll": 1440,
+        "height": 3411
+      },
+      {
+        "view": "investigation",
+        "width": 1440,
+        "scroll": 1440,
+        "height": 2194
+      },
+      {
+        "view": "overview",
+        "width": 820,
+        "scroll": 820,
+        "height": 3046
+      },
+      {
+        "view": "incidents",
+        "width": 820,
+        "scroll": 820,
+        "height": 2313
+      },
+      {
+        "view": "evidence",
+        "width": 820,
+        "scroll": 820,
+        "height": 4019
+      },
+      {
+        "view": "investigation",
+        "width": 820,
+        "scroll": 820,
+        "height": 2871
+      },
+      {
+        "view": "overview",
+        "width": 390,
+        "scroll": 390,
+        "height": 3612
+      },
+      {
+        "view": "incidents",
+        "width": 390,
+        "scroll": 390,
+        "height": 3104
+      },
+      {
+        "view": "evidence",
+        "width": 390,
+        "scroll": 390,
+        "height": 5520
+      },
+      {
+        "view": "investigation",
+        "width": 390,
+        "scroll": 390,
+        "height": 3306
+      },
+      {
+        "view": "overview",
+        "width": 320,
+        "scroll": 320,
+        "height": 3649
+      },
+      {
+        "view": "incidents",
+        "width": 320,
+        "scroll": 320,
+        "height": 3328
+      },
+      {
+        "view": "evidence",
+        "width": 320,
+        "scroll": 320,
+        "height": 5473
+      },
+      {
+        "view": "investigation",
+        "width": 320,
+        "scroll": 320,
+        "height": 3424
+      }
+    ],
+    "uncaught_errors": [],
+    "asset_failures": [],
+    "provider_calls": 0,
+    "transport": "real localhost HTTP",
+    "api_requests": 21
+  },
+  "default_source_and_scroll": {
+    "fresh_default": "signal-showcase",
+    "checks": "Showcase action keeps triage heading below the sticky toolbar at desktop, tablet and phone widths",
+    "bounds": [
+      {
+        "panel": 110.1875,
+        "toolbar": 90,
+        "width": 1440,
+        "scroll": 1440
+      },
+      {
+        "panel": 81.796875,
+        "toolbar": 63,
+        "width": 820,
+        "scroll": 820
+      },
+      {
+        "panel": 82.390625,
+        "toolbar": 58,
+        "width": 390,
+        "scroll": 390
+      },
+      {
+        "panel": 82.171875,
+        "toolbar": 58,
+        "width": 320,
+        "scroll": 320
+      }
+    ],
+    "uncaught_errors": []
+  },
+  "final_layout": {
+    "checks": "Final compact signal rows remain three source-derived cards with wrapped secondary metadata; overview fits all target widths",
+    "dimensions": [
+      {
+        "width": 1440,
+        "scroll": 1440,
+        "panelHeight": 652.875
+      },
+      {
+        "width": 820,
+        "scroll": 820,
+        "panelHeight": 654.875
+      },
+      {
+        "width": 390,
+        "scroll": 390,
+        "panelHeight": 758.359375
+      },
+      {
+        "width": 320,
+        "scroll": 320,
+        "panelHeight": 788.5
+      }
+    ],
+    "uncaught_errors": []
+  },
+  "syntax_checks": {
+    "app/web/app.js": "passed",
+    "app/web/workspace.js": "passed",
+    "app/web/signals.js": "passed",
+    "browser_verification_python": "compiled"
+  },
+  "signal_showcase": {
+    "is_synthetic": true,
+    "events": 474,
+    "explicit_signal_records": 60,
+    "services_with_signals": 8,
+    "detected_incident_candidates": 6,
+    "detection_defaults": {
+      "maximum_gap_seconds": 45,
+      "minimum_signals": 3
+    },
+    "severity_counts": {
+      "INFO": 414,
+      "WARN": 38,
+      "ERROR": 21,
+      "FATAL": 1
+    },
+    "parse_failures": 0,
+    "heuristic_relationships": 7,
+    "candidate_propagation_paths": 66,
+    "sha256": "da2adb9442877e870723fcf861f232a18e91baa2d378e2f8f3a20efae2a72037"
+  },
+  "preservation": {
+    "previous_incident_lab_sha256": "91fe691ca6dd6307144391bf94459de95bdf7b572f9fcb8fe24df453b6975318",
+    "public_log_data_unchanged": true,
+    "provider_files_unchanged": true,
+    "case_storage_key": "tracework-cases-v2"
+  },
+  "limits": [
+    "The showcase is fictional demonstration telemetry, not real company incident data.",
+    "Signal counts are observations; detected incidents and propagation paths are heuristic candidates.",
+    "All provider actions were blocked in browser verification; no live Gemini request was verified."
+  ]
+}

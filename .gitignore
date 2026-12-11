@@ -45,3 +45,7 @@ Thumbs.db
 # Tracked synthetic demo fixture and reproducible run logs
 !examples/fixtures/part5_demo_incident.log
 !artifacts/experiments/**/run.log
+
+# Bundled synthetic examples required by the interactive workspace
+!/data/synthetic_review1_incident.log
+!/data/demo_incidents/presentation.log

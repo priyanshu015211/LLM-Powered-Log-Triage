@@ -1,0 +1,28 @@
+{
+  "synthetic": true,
+  "expected_incidents": 3,
+  "scenarios": [
+    {
+      "scenario": "Database connection pool exhaustion",
+      "expected_root_service": "database",
+      "first_signal_utc": "2026-12-01T09:02:00+00:00",
+      "last_signal_utc": "2026-12-01T09:02:24+00:00",
+      "classification": "synthetic scenario, not a real incident"
+    },
+    {
+      "scenario": "Suspicious authentication burst",
+      "expected_root_service": "auth",
+      "first_signal_utc": "2026-12-01T09:07:00+00:00",
+      "last_signal_utc": "2026-12-01T09:07:20+00:00",
+      "classification": "synthetic scenario, not a real incident"
+    },
+    {
+      "scenario": "Unhealthy inventory deployment",
+      "expected_root_service": "inventory",
+      "first_signal_utc": "2026-12-01T09:11:35+00:00",
+      "last_signal_utc": "2026-12-01T09:11:55+00:00",
+      "classification": "synthetic scenario, not a real incident"
+    }
+  ],
+  "note": "Answer key for offline comparison only; never provide to the detector or LLM."
+}

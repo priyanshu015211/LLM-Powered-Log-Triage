@@ -113,12 +113,19 @@ class OpenAIChatClient:
         response_format: Mapping[str, Any],
         temperature: float = 0.0,
     ) -> LLMCompletion:
+        # Use the explicit model, so ambient provider settings cannot change
+        # the request contract between a developer machine and CI.
+        token_parameter = (
+            "max_tokens"
+            if self.model.lower().startswith("gemini")
+            else "max_completion_tokens"
+        )
         response = self._client.chat.completions.create(
             model=self.model,
             messages=[dict(message) for message in messages],
             temperature=temperature,
-            max_completion_tokens=self.max_output_tokens,
             response_format=dict(response_format),
+            **{token_parameter: self.max_output_tokens},
         )
         choices = getattr(response, "choices", None)
         if not choices:
