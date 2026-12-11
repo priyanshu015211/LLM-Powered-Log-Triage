@@ -30,30 +30,254 @@ function consentBox(){const cb=input('checkbox');return [cb,append(el('label','c
 function statusText(node,message,error=false){node.className=error?'error-text':'global-status';node.textContent=message;}
 function eventById(id){return state.data?.events.find(e=>e.event_id===id);}
 function eventButton(id,label='Inspect event'){return button(label,()=>{const ev=eventById(id);if(ev)openEvent(ev);else toast('Event unavailable in the current dataset.');});}
-function caseHeader(node,c){if(!c){empty(node,'No active investigation','Create or open an incident first.',button('Open incidents',()=>showView('incidents'),'button primary'));return false;}if(!compatible(c)){empty(node,'Matching raw data required',`This case belongs to ${c.dataset}. Select or re-import the matching data to continue.`,button('Manage incidents',()=>showView('incidents')));return false;}node.append(append(el('div','overview-toolbar'),append(el('div'),el('strong','',c.title),el('p','case-meta',`${c.id} · ${c.dataset} · ${c.status}`)),button('Switch incident',()=>showView('incidents'))));return true;}
+async function openInvestigation(c, target = 'investigation') {
+  if (!c) return false;
+  if (!compatible(c) && c.datasetId !== 'upload' && !await selectDataset(c.datasetId)) return false;
+  active = c.id;
+  retrieval = [];
+  if (compatible(c) && c.status === 'Open') { c.status = 'Investigating'; persist(); }
+  showView(target);
+  window.scrollTo({top: 0, behavior: 'auto'});
+  $('page-title').focus({preventScroll: true});
+  return true;
+}
+
+async function investigateSignal({service, representativeId}) {
+  const data = state.data;
+  const sourceRequest = state.request;
+  if (state.loading) throw new Error('Wait for the selected dataset to finish loading, then choose a signal.');
+  if (!data?.workspace_token || !data.raw_available) throw new Error('Load individual log records before investigating a signal.');
+  const representative = data.events.find(event => event.event_id === representativeId && (event.service || 'Unknown') === service && severe.has(event.severity));
+  if (!representative) throw new Error('This signal is no longer in the selected dataset. Refresh the overview and choose it again.');
+  const response = await post('detect', {gap_seconds: 45, min_signals: 3});
+  // A source switch while detection runs must never create a case in the new source.
+  if (state.data !== data || state.request !== sourceRequest || state.loading) return false;
+  const detected = response.incidents.find(item => item.signal_ids.includes(representativeId));
+  let c;
+  if (detected) {
+    c = cases.find(item => compatible(item) && item.detection?.detection_id === detected.detection_id);
+    if (!c) {
+      c = createCase(detected.title);
+      if (c) { c.detection = detected; c.candidates = [...detected.candidate_ids]; }
+    }
+  } else {
+    // An isolated warning is an observation worth reviewing, not an invented incident.
+    c = cases.find(item => compatible(item) && item.triageOrigin?.event_id === representativeId);
+    if (!c) {
+      c = createCase(`Triage review · ${service}`);
+      if (c) { c.candidates = [representativeId]; c.triageOrigin = {event_id: representativeId, service}; }
+    }
+  }
+  if (!c) throw new Error('The workspace has reached its 100-case limit. Delete an unneeded case before creating another.');
+  persist();
+  return openInvestigation(c);
+}
+
+function caseHeader(node, c) {
+  if (!c) {
+    const intro = panel('Choose an incident to investigate', 'Open a case from the incident register. Its timeline and candidate events will appear here.');
+    intro.classList.add('investigation-entry');
+    intro.append(button('Browse incidents', () => showView('incidents'), 'button primary'));
+    const recent = cases.filter(item => item.hash === fingerprint() && item.datasetId === state.data?.dataset_id).slice(0, 3);
+    if (recent.length) {
+      intro.append(el('h3', 'entry-label', 'Cases for the selected dataset'));
+      for (const item of recent) intro.append(append(el('div', 'entry-case'),
+        append(el('div'), el('strong', '', item.title), el('p', 'case-meta', `${item.id} · ${item.status}`)),
+        button('Open investigation', () => openInvestigation(item), 'button secondary small')));
+    } else intro.append(note('First select a dataset, then choose Detect incidents or create a case manually.'));
+    node.append(intro);
+    return false;
+  }
+  if (!compatible(c)) {
+    empty(node, 'Matching raw data required', `This case belongs to ${c.dataset}. Select or re-import the same file to continue.`, button('Manage incidents', () => showView('incidents')));
+    return false;
+  }
+  const heading = append(el('div', 'active-case-header'),
+    append(el('div'), el('span', 'active-case-eyebrow', 'ACTIVE INVESTIGATION'), el('strong', '', c.title),
+      el('p', 'case-meta', `${c.id} · ${c.dataset} · ${c.status}`)),
+    button('Switch incident', () => showView('incidents'), 'button secondary small'));
+  const steps = el('nav', 'case-stepper');
+  steps.setAttribute('aria-label', 'Investigation steps');
+  for (const [view, label] of [['incidents', '1  Choose incident'], ['investigation', '2  Review evidence'], ['rca', '3  Root cause analysis']]) {
+    const item = button(label, () => showView(view), 'case-step' + (state.view === view ? ' current' : ''));
+    if (state.view === view) item.setAttribute('aria-current', 'step');
+    steps.append(item);
+  }
+  node.append(heading, steps);
+  if (c.triageOrigin && !c.detection) node.append(note('Manual signal review. This selected event did not belong to a qualifying error burst at the default detection settings.'));
+  return true;
+}
 function createCase(title){if(!state.data?.workspace_token){toast('Select a dataset with individual events before creating an incident.');return null;}if(cases.length>=100){toast('Delete an old case before creating another.');return null;}const c={id:'INC-'+Array.from(crypto.getRandomValues(new Uint8Array(4)),x=>x.toString(16).padStart(2,'0')).join('').toUpperCase(),title:title.trim().slice(0,100),hash:fingerprint(),dataset:state.data.name,datasetId:state.data.dataset_id,sourceName:state.data.events[0]?.source_file,provenance:state.data.data_type,synthetic:state.data.is_synthetic,status:'Open',created:new Date().toISOString(),candidates:[],annotations:[]};cases.unshift(c);active=c.id;retrieval=[];persist();return c;}
-function renderIncidents(){const node=clear($('incident-content'));const grid=el('div','metrics');for(const [title,count] of [['Open',cases.filter(c=>c.status==='Open').length],['Investigating',cases.filter(c=>c.status==='Investigating').length],['Resolved',cases.filter(c=>c.status==='Resolved').length],['All incidents',cases.length]])metric(grid,title,num(count),'Local case records','◫');node.append(grid);const layout=el('div','work-grid'),list=panel('Incident register','Manual cases and automatically discovered candidates. Detection is not confirmation.'),create=panel('Create incident','Use the currently selected raw dataset.');const title=input('text','e.g. Checkout request timeout');title.maxLength=100;const form=el('form','form-stack');const submit=el('button','button primary','Create & investigate');submit.type='submit';title.required=true;form.append(field('Incident name',title),note(state.data?.workspace_token?`Source: ${state.data.name} · ${state.data.data_type}`:'Raw events unavailable. Choose a public excerpt, practice data or import logs.'),submit);form.addEventListener('submit',e=>{e.preventDefault();if(title.value.trim()&&createCase(title.value))showView('investigation');});create.append(form);const filter=options(['All statuses','Open','Investigating','Resolved']);const q=input('search','Find an incident');const rows=el('div');list.append(append(el('div','toolbar'),q,filter),rows);const draw=()=>{clear(rows);const shown=cases.filter(c=>(filter.value==='All statuses'||c.status===filter.value)&&`${c.title} ${c.id}`.toLowerCase().includes(q.value.toLowerCase()));if(!shown.length){empty(rows,'No matching incidents','Scan the current dataset for candidates or create a case manually.');return;}for(const c of shown){const row=el('div','case-row');const status=options(['Open','Investigating','Resolved'],c.status);status.addEventListener('change',()=>{c.status=status.value;persist();renderIncidents();});row.append(append(el('div','row-head'),el('h3','',c.title),tag(c.status,c.status==='Resolved'?'green':'blue')),el('p','case-meta',`${c.id} · ${c.dataset} · ${c.candidates.length} candidates · ${new Date(c.created).toLocaleDateString()}`),c.synthetic?tag('Synthetic fixture','orange'):tag('Historical / imported data'),c.detection?tag('Detected candidate','blue'):tag('Operator-created case'),...(c.detection?[el('p','case-meta',`${c.detection.severity} (heuristic) · ${c.detection.signal_count} signals · ${c.detection.error_count} errors · ${c.detection.services.join(', ')}`),el('p','case-meta',`${fmtTime(c.detection.first_seen)} – ${fmtTime(c.detection.last_seen)}`)]:[]),append(el('div','action-row'),button('Open case',async()=>{active=c.id;retrieval=[];if(!compatible(c)&&c.datasetId!=='upload'&&!await selectDataset(c.datasetId))return;showView('investigation');},'button primary small'),status,button('Delete',()=>{if(confirm(`Delete ${c.title}?`)){cases=cases.filter(x=>x.id!==c.id);delete results[c.id];if(active===c.id)active=null;persist();renderIncidents();}})));rows.append(row);}};q.addEventListener('input',draw);filter.addEventListener('change',draw);draw();layout.append(list,create);node.append(detectionPanel(),layout);}
-function detectionPanel(){
-  const p=panel('Discover incidents','Cluster nearby warning/error records into investigation candidates. Works locally without an LLM.');
-  const gap=input('number');gap.min=5;gap.max=300;gap.value=45;
-  const minimum=input('number');minimum.min=2;minimum.max=30;minimum.value=3;
-  const status=el('p','global-status');
-  const form=el('form','toolbar');const scan=el('button','button primary','Detect incidents');scan.type='submit';scan.disabled=!state.data?.workspace_token;
-  const demo=button('Load presentation data',async()=>{if(await selectDataset('presentation-demo'))showView('incidents');});
-  form.append(field('Maximum gap (seconds)',gap),field('Minimum warning/error signals',minimum),scan,demo);
-  p.append(form,note('At least one ERROR, CRITICAL or FATAL event is required. Results are heuristic candidates; nearby unrelated problems can be grouped together.'),status);
-  form.addEventListener('submit',async e=>{e.preventDefault();scan.disabled=true;statusText(status,'Scanning logs…');const token=state.data?.workspace_token;
-    try{const r=await post('detect',{gap_seconds:Number(gap.value),min_signals:Number(minimum.value)});
-      if(token!==state.data?.workspace_token)return;
-      let added=0,skipped=0;
-      for(const d of r.incidents){
-        if(cases.some(c=>c.hash===fingerprint()&&c.datasetId===state.data.dataset_id&&c.detection?.detection_id===d.detection_id)){skipped++;continue;}
-        if(cases.length>=100)break;
-        const c=createCase(d.title);if(!c)break;c.detection=d;c.candidates=d.candidate_ids;added++;
+const incidentUi = {scope: 'current', status: 'All statuses', query: ''};
+let detectionFeedback = null;
+
+function sourceCases() {
+  return incidentUi.scope === 'all' ? cases : cases.filter(c => c.datasetId === state.data?.dataset_id && c.hash === fingerprint());
+}
+
+function renderIncidents() {
+  const node = clear($('incident-content'));
+  const guide = el('div', 'incident-guide');
+  append(guide, append(el('div'), el('strong', '', 'From signal to investigation'),
+    el('p', '', 'Detect candidates, open a case, then review its evidence.')),
+    append(el('div', 'incident-guide-steps'), el('span', '', '01 Detect'), el('span', '', '02 Open investigation'), el('span', '', '03 Review evidence')));
+  node.append(guide);
+  const stats = el('div', 'incident-stats');
+  const layout = el('div', 'incident-grid');
+  const list = panel('Incident register', 'Choose Open investigation to view a case’s timeline and selected candidate events.');
+  list.classList.add('incident-register'); list.id = 'incident-register'; list.tabIndex = -1;
+  const filters = el('div', 'incident-filters');
+  const query = input('search', 'Search incident titles or IDs'); query.value = incidentUi.query;
+  query.setAttribute('aria-label', 'Search incidents');
+  const scope = options([['current', 'This dataset'], ['all', 'All datasets']], incidentUi.scope);
+  scope.setAttribute('aria-label', 'Incident dataset scope');
+  const statusFilter = options(['All statuses', 'Open', 'Investigating', 'Resolved'], incidentUi.status);
+  statusFilter.setAttribute('aria-label', 'Filter incident status');
+  filters.append(query, scope, statusFilter);
+  const summary = el('div', 'detection-summary'); summary.id = 'detection-summary'; summary.setAttribute('aria-live', 'polite');
+  if (detectionFeedback?.hash === fingerprint() && detectionFeedback.datasetId === state.data?.dataset_id) {
+    summary.append(append(el('div'), el('strong', '', `${detectionFeedback.found} candidates found`),
+      el('p', '', `${detectionFeedback.added} new · ${detectionFeedback.skipped} already saved${detectionFeedback.limited ? ' · case limit reached' : ''}`)));
+    const first = cases.find(c => c.id === detectionFeedback.firstCaseId);
+    if (first) summary.append(button('Open first investigation', () => openInvestigation(first), 'button secondary small'));
+    else summary.append(el('p', '', detectionFeedback.note));
+  } else summary.hidden = true;
+  const scopeNote = el('p', 'register-count'); scopeNote.id = 'incident-scope-note';
+  const rows = el('div', 'incident-rows');
+  list.append(summary, filters, scopeNote, rows);
+  function draw() {
+    clear(stats); clear(rows);
+    const scoped = sourceCases();
+    for (const [label, filter, count] of [
+      ['Open', 'Open', scoped.filter(c => c.status === 'Open').length],
+      ['Investigating', 'Investigating', scoped.filter(c => c.status === 'Investigating').length],
+      ['Resolved', 'Resolved', scoped.filter(c => c.status === 'Resolved').length],
+      ['All cases', 'All statuses', scoped.length]
+    ]) {
+      const stat = button('', () => { incidentUi.status = filter; statusFilter.value = filter; draw(); }, 'incident-stat' + (incidentUi.status === filter ? ' selected' : ''));
+      stat.setAttribute('aria-label', `${label}: ${count}. Filter cases.`);
+      stat.setAttribute('aria-pressed', String(incidentUi.status === filter));
+      stat.append(el('span', '', label), el('strong', '', num(count)));
+      stats.append(stat);
+    }
+    const shown = scoped.filter(c => (incidentUi.status === 'All statuses' || c.status === incidentUi.status) &&
+      `${c.title} ${c.id} ${c.dataset}`.toLowerCase().includes(incidentUi.query.trim().toLowerCase()));
+    scopeNote.textContent = `${shown.length} of ${scoped.length} saved cases · ${incidentUi.scope === 'all' ? 'all datasets' : 'selected dataset'}${incidentUi.scope === 'current' && cases.length > scoped.length ? ` · ${cases.length - scoped.length} in other datasets` : ''}`;
+    if (!shown.length) {
+      const noFilters = !incidentUi.query.trim() && incidentUi.status === 'All statuses';
+      empty(rows, noFilters ? 'No cases for this dataset yet' : 'No cases match these filters',
+        noFilters ? 'Detect incident candidates using the controls beside this register, or create a case manually.' : 'Clear the search or change the status and dataset filters.',
+        noFilters && state.data?.workspace_token ? button('Find incident candidates', () => $('incident-detection-form').requestSubmit(), 'button primary small') : undefined);
+      return;
+    }
+    for (const c of shown) {
+      const row = el('article', 'case-row incident-card'); row.dataset.caseId = c.id;
+      const heading = el('div', 'incident-card-heading');
+      const mark = el('span', 'incident-mark ' + (c.detection?.severity || 'Manual').toLowerCase()); mark.setAttribute('aria-hidden', 'true');
+      if (c.detection && c.detection.severity !== 'Critical') {
+        const icon = svgNode('svg', {viewBox: '0 0 24 24', width: 16, height: 16});
+        icon.append(svgNode('path', {d: 'M6 18 18 6M6 6h12v12', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
+        mark.append(icon);
+      } else mark.textContent = c.detection ? '!' : '+';
+      const title = append(el('div', 'incident-title-block'), el('h3', '', c.title),
+        el('p', 'case-meta', `${c.id} · ${c.dataset}`));
+      const open = button('Open investigation', () => openInvestigation(c), 'button primary small open-investigation');
+      heading.append(mark, title, open);
+      const badges = el('div', 'incident-badges');
+      badges.append(tag(c.status, c.status === 'Resolved' ? 'green' : 'blue'),
+        tag(c.synthetic ? 'Synthetic' : 'Historical / imported', c.synthetic ? 'orange' : ''),
+        tag(`${c.candidates.length} candidates`));
+      if (c.detection) badges.append(tag(`${c.detection.severity} · heuristic`, c.detection.severity === 'Critical' ? 'orange' : ''), tag(`${c.detection.signal_count} signals`));
+      else badges.append(tag('Manual case'));
+      row.append(heading, badges);
+      if (c.detection) row.append(el('p', 'incident-window', `${fmtTime(c.detection.first_seen)} — ${fmtTime(c.detection.last_seen)} · ${c.detection.error_count} errors`));
+      const controls = el('div', 'case-controls');
+      const status = options(['Open', 'Investigating', 'Resolved'], c.status);
+      status.setAttribute('aria-label', `Status for ${c.id}`);
+      status.addEventListener('change', () => { c.status = status.value; persist(); draw(); });
+      const more = el('details', 'case-more');
+      more.append(el('summary', '', 'More'), button('Delete case', () => {
+        if (confirm(`Delete ${c.title}?`)) {
+          cases = cases.filter(item => item.id !== c.id); delete results[c.id];
+          if (active === c.id) active = null;
+          persist(); draw();
+        }
+      }, 'button secondary small'));
+      controls.append(append(el('label', 'case-status-control'), el('span', '', 'Status'), status),
+        el('span', 'case-services', c.detection?.services?.join(', ') || `${c.annotations.length} evidence annotations`), more);
+      row.append(controls); rows.append(row);
+    }
+  }
+  query.addEventListener('input', () => { incidentUi.query = query.value; draw(); });
+  scope.addEventListener('change', () => { incidentUi.scope = scope.value; draw(); });
+  statusFilter.addEventListener('change', () => { incidentUi.status = statusFilter.value; draw(); });
+  draw();
+  const aside = el('aside', 'incident-tools');
+  aside.append(detectionPanel());
+  const create = el('details', 'manual-case panel');
+  create.append(el('summary', '', 'Create a case manually'));
+  const title = input('text', 'e.g. Checkout request timeout'); title.maxLength = 100; title.required = true;
+  const form = el('form', 'form-stack');
+  const submit = el('button', 'button secondary', 'Create & investigate'); submit.type = 'submit'; submit.disabled = !state.data?.workspace_token;
+  form.append(note('Use a manual case when automatic detection finds no qualifying error burst.'), field('Incident name', title), submit);
+  form.addEventListener('submit', e => { e.preventDefault(); if (!title.value.trim()) return; const c = createCase(title.value); if (c) openInvestigation(c); });
+  create.append(form); aside.append(create);
+  layout.append(list, aside); node.append(stats, layout);
+}
+
+function detectionPanel() {
+  const p = panel('Discover incidents', 'Group nearby warning and error records into candidates.');
+  p.classList.add('discovery-panel');
+  const form = el('form', 'discovery-form'); form.id = 'incident-detection-form';
+  const gap = input('number'); gap.id = 'detection-gap'; gap.min = 5; gap.max = 300; gap.value = 45; gap.required = true;
+  const minimum = input('number'); minimum.id = 'detection-minimum'; minimum.min = 2; minimum.max = 30; minimum.value = 3; minimum.required = true;
+  const scan = el('button', 'button primary', 'Detect incidents'); scan.id = 'detect-incidents'; scan.type = 'submit'; scan.disabled = !state.data?.workspace_token;
+  const status = el('p', 'global-status'); status.setAttribute('aria-live', 'polite');
+  form.append(append(el('div', 'detection-fields'), field('Maximum gap (seconds)', gap), field('Minimum signals', minimum)), scan, status);
+  p.append(form, note('Requires at least one ERROR, CRITICAL or FATAL event per group. These are investigation candidates, not confirmed causes.'));
+  const demos = el('div', 'demo-dataset-actions');
+  demos.append(el('span', 'entry-label', 'TRY A BUNDLED DATASET'));
+  const showcase = button('Load signal showcase', async () => {
+    if (await selectDataset('signal-showcase')) { incidentUi.scope = 'current'; incidentUi.query = ''; incidentUi.status = 'All statuses'; showView('incidents'); }
+  }, 'button secondary'); showcase.id = 'dataset-signal-load';
+  const lab = button('Load incident lab', async () => {
+    if (await selectDataset('incident-lab')) { incidentUi.scope = 'current'; incidentUi.query = ''; incidentUi.status = 'All statuses'; showView('incidents'); }
+  }, 'button secondary'); lab.id = 'dataset-lab-load';
+  const presentation = button('Load presentation data', async () => {
+    if (await selectDataset('presentation-demo')) { incidentUi.scope = 'current'; incidentUi.query = ''; incidentUi.status = 'All statuses'; showView('incidents'); }
+  }, 'button text-button small');
+  demos.append(showcase, el('p', '', '6 synthetic scenarios · explicit triage signals'), lab, el('p', '', '12 synthetic scenarios · practice with more incidents'), presentation);
+  p.append(demos);
+  form.addEventListener('submit', async e => {
+    e.preventDefault(); scan.disabled = true; statusText(status, 'Scanning logs…');
+    const token = state.data?.workspace_token, priorActive = active;
+    try {
+      const r = await post('detect', {gap_seconds: Number(gap.value), min_signals: Number(minimum.value)});
+      if (token !== state.data?.workspace_token) return;
+      let added = 0, skipped = 0, limited = false;
+      const matched = [];
+      for (const d of r.incidents) {
+        const existing = cases.find(c => c.hash === fingerprint() && c.datasetId === state.data.dataset_id && c.detection?.detection_id === d.detection_id);
+        if (existing) { skipped++; matched.push(existing); continue; }
+        if (cases.length >= 100) { limited = true; continue; }
+        const c = createCase(d.title); if (!c) continue;
+        c.detection = d; c.candidates = d.candidate_ids; added++; matched.push(c);
       }
-      persist();renderIncidents();toast(`${r.incidents.length} candidates found · ${added} new · ${skipped} already saved`);
-    }catch(e){statusText(status,e.message,true);}finally{scan.disabled=false;}
-  });return p;
+      // Detection saves candidates; opening a particular investigation is explicit.
+      active = cases.some(c => c.id === priorActive) ? priorActive : null;
+      const counts = state.data.report.severity_counts || {};
+      const errorCount = ['ERROR', 'CRITICAL', 'FATAL'].reduce((sum, key) => sum + (counts[key] || 0), 0);
+      detectionFeedback = {hash: fingerprint(), datasetId: state.data.dataset_id, found: r.incidents.length, added, skipped, limited,
+        firstCaseId: matched[0]?.id,
+        note: limited && !matched.length ? 'Candidates were found, but this workspace already has 100 saved cases. Choose All datasets and delete an old case before detecting again.' : errorCount ? 'No error groups matched these thresholds. Adjust the settings or create a case manually.' : 'This source has no explicit ERROR, CRITICAL or FATAL records. You can still create a case manually.'};
+      incidentUi.scope = 'current'; incidentUi.status = 'All statuses'; incidentUi.query = '';
+      persist(); renderIncidents();
+      toast(`${r.incidents.length} candidates found · ${added} new · ${skipped} already saved`);
+      requestAnimationFrame(() => { const register = $('incident-register'); register.focus({preventScroll: true}); register.scrollIntoView({block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}); });
+    } catch (problem) { statusText(status, problem.message, true); }
+    finally { scan.disabled = !state.data?.workspace_token; }
+  });
+  return p;
 }
 function addCandidate(id){let c=caseFor();if(!compatible(c)){c=createCase('Investigation · '+(state.data?.name||'logs'));if(!c)return;}if(!c.candidates.includes(id)){if(c.candidates.length>=10){toast('Up to 10 candidates per investigation.');return;}c.candidates.push(id);delete results[c.id];persist();}toast('Candidate added to '+c.id);}
 $('add-candidate').addEventListener('click',()=>{if(state.selectedEvent){addCandidate(state.selectedEvent.event_id);$('event-dialog').close();showView('investigation');}});
