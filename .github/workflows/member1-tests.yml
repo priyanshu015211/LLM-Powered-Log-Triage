@@ -3,10 +3,10 @@
 name: member1-tests
 on:
   pull_request:
-    paths: ["member1_log_intel/**"]
+    paths: ["log_intel/**", ".github/workflows/member1-tests.yml"]
   push:
     branches: [main]
-    paths: ["member1_log_intel/**"]
+    paths: ["log_intel/**", ".github/workflows/member1-tests.yml"]
 jobs:
   test:
     strategy:
@@ -17,7 +17,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: member1_log_intel
+        working-directory: log_intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,4 +37,4 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         with:
           name: member1-synthetic-report
-          path: member1_log_intel/runs/ci/REPORT.md
+          path: log_intel/runs/ci/REPORT.md

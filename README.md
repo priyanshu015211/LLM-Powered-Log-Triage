@@ -41,7 +41,7 @@ artifacts/              # Generated run and analysis artifacts (usually local)
 
 ### Requirements
 
-- Python 3.10 or later.
+- Python 3.10–3.12 (3.12 recommended).
 - Git.
 - A virtual environment is recommended.
 
@@ -68,11 +68,11 @@ pip install -r requirements.txt
 Create a local `.env` file only when a workflow requires an external model provider:
 
 ```env
-LLM_API_KEY=your_api_key_here
+OPENAI_API_KEY=your_api_key_here
 LLM_MODEL=your_model_name
 ```
 
-Never commit `.env`, API keys, or other credentials. Prefer offline tests and injected/fake model or pipeline clients when testing functionality that does not require a provider call.
+Never commit `.env`, API keys, or other credentials. For workflows that do not explicitly load `.env`, export `OPENAI_API_KEY` in the process environment. Prefer offline tests and injected/fake model or pipeline clients when testing functionality that does not require a provider call.
 
 ## Usage
 
@@ -81,14 +81,16 @@ The repository contains component-level workflows and experiment entry points. E
 Run the existing experiment runner:
 
 ```bash
-python experiments/run_experiments.py
+python -m experiments.run_experiments --help
 ```
 
 Launch the evaluation dashboard (if the local dependencies and required artifacts are available):
 
 ```bash
-streamlit run app/dashboard.py
+python -m streamlit run app/dashboard.py
 ```
+
+Set `TRIAGE_ARTIFACT_ROOT` in the server environment to select an alternative trusted artifact directory. The dashboard is read-only and does not allow browser users to select arbitrary server paths. For remote deployment, use authentication and a trusted artifact directory containing no private logs.
 
 The unified incident pipeline and main application are still subject to integration; do not assume that every workflow is runnable end to end just because an individual component or test exists.
 

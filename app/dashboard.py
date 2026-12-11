@@ -9,12 +9,18 @@ All charts, tables, and metrics are loaded dynamically from saved artifacts via
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# Streamlit executes this file as a script, including outside the repository cwd.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from evaluation.dashboard_data import (
     DashboardSnapshot,
@@ -98,10 +104,11 @@ def render_dashboard(artifact_root: str | Path | None = None) -> None:
         layout="wide",
     )
 
-    default_root = str(artifact_root or os.environ.get("TRIAGE_ARTIFACT_ROOT", "artifacts"))
+    default_root = str(artifact_root or os.environ.get("TRIAGE_ARTIFACT_ROOT") or REPO_ROOT / "artifacts")
     with st.sidebar:
         st.header("Controls")
-        selected_root = st.text_input("Artifact root", value=default_root)
+        selected_root = default_root
+        st.caption(f"Artifact root: {default_root}")
         if st.button("Refresh artifacts"):
             st.rerun()
 

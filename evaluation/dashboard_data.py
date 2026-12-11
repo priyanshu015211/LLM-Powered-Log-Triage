@@ -30,7 +30,7 @@ def _is_within(path: Path, root: Path) -> bool:
     try:
         path.resolve().relative_to(root.resolve())
         return True
-    except ValueError:
+    except (ValueError, OSError, RuntimeError):
         return False
 
 
@@ -395,7 +395,7 @@ def _parse_phase3_or_phase4_experiment(exp_dir: Path, root: Path) -> ExperimentR
         )
 
     schema_ver = manifest_data.get("manifest_schema_version")
-    if schema_ver not in SUPPORTED_EXPERIMENT_MANIFEST_VERSIONS:
+    if not isinstance(schema_ver, str) or schema_ver not in SUPPORTED_EXPERIMENT_MANIFEST_VERSIONS:
         return ExperimentRecord(
             experiment_id=str(manifest_data.get("experiment_id") or exp_dir.name),
             experiment_name=str(manifest_data.get("experiment_name") or exp_dir.name),
@@ -725,6 +725,9 @@ def load_dashboard_snapshot(
     for sub in sorted(root.iterdir()):
         if not sub.is_dir():
             continue
+        if not _is_within(sub, root):
+            warnings.append(f"Skipped directory outside artifact root: {sub}")
+            continue
         if sub.name in {"experiments", "phase4"}:
             for nested in sorted(sub.iterdir()):
                 if nested.is_dir():
@@ -776,6 +779,10 @@ def load_dashboard_snapshot(
             perf = _parse_performance_bundle(cand, root)
             if perf is not None:
                 performance_bundles.append(perf)
+
+    for experiment in experiments:
+        if not experiment.verification.get("ok", False):
+            warnings.append(f"Artifact integrity verification failed: {experiment.experiment_id}. Treat its results as unverified.")
 
     frozen_bundles = _discover_frozen_bundles(root)
     types_seen = {e.dataset_type for e in experiments} - {"unknown"}
