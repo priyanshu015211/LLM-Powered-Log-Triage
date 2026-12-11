@@ -4,6 +4,9 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -31,6 +34,9 @@ jobs:
         run: |
           pwd
           find . -maxdepth 3 -type f | sort
+
+      - name: Compile Python sources
+        run: python -m compileall -q app src evaluation experiments scripts examples tests
 
       - name: Run tests
         run: |
