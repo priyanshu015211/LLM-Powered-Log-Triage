@@ -1,0 +1,160 @@
+{
+  "update": "Tracework interactive charts and incident lab",
+  "baseline_archive": "Tracework-Premium-UI-Fix.zip",
+  "backend": {
+    "command": "python -m pytest -q tests/test_incident_lab.py tests/test_dataset_diagnostics.py tests/test_web_api.py tests/test_incident_detection.py tests/test_investigation_api.py",
+    "passed": 50,
+    "dependency_deprecation_warnings": 2,
+    "note": "Existing dependency deprecations were reported; no failing test."
+  },
+  "browser_workflow": {
+    "checks_passed": 12,
+    "checks": [
+      "Real HTTP application loads chart assets with the application CSP enabled",
+      "Incident lab loads 956 parsed events, zero failures, visible synthetic provenance and data-derived dependencies",
+      "Keyboard severity and service drilldowns show exact source-derived counts and clear stale filters",
+      "Time bins account for every timestamped event exactly once; keyboard Signals drilldown matches exact inclusive/exclusive bounds",
+      "Graph edges retain recorded direction and provenance; keyboard selection opens correct service records",
+      "Default detection finds twelve candidates, a repeat deduplicates them, and the explicit Open investigation workflow selects a case",
+      "Investigation retrieves actual log evidence, attaches an operator annotation and builds a local evidence package",
+      "An independent millisecond-boundary fixture has exact one-bin membership and includes first/last records in drilldown",
+      "A healthy zero-signal fixture shows zero signal marks and returns zero rows from Signals drilldown",
+      "Switching sources resets chart mode and log-filter state without deleting saved incident cases",
+      "Overview, incidents and topology fit 320/390/820/1440px without page-level horizontal overflow",
+      "No uncaught JavaScript errors, failed chart assets or provider calls"
+    ],
+    "uncaught_errors": [],
+    "provider_calls": 0,
+    "transport": "real localhost HTTP",
+    "api_requests": 11
+  },
+  "targeted_final_evidence_and_responsive_checks": {
+    "checks": [
+      "Compact paths show6/12 of178 and link to exact original source/target events; all20 relationship records expand without altering raw evidence",
+      "Selected topology service persists across desktop/mobile redraws and resets when dataset changes",
+      "Final overview/incident/topology layout fits320/390/820/1440; 390px chart axis labels render>=9px and remain within graph bounds",
+      "Topology page is bounded below7000px at desktop/tablet/mobile with6 compact path cards by default"
+    ],
+    "dimensions": [
+      {
+        "view": "overview",
+        "width": 1440,
+        "scroll": 1440,
+        "height": 2208
+      },
+      {
+        "view": "incidents",
+        "width": 1440,
+        "scroll": 1440,
+        "height": 2857
+      },
+      {
+        "view": "evidence",
+        "width": 1440,
+        "scroll": 1440,
+        "height": 3631
+      },
+      {
+        "view": "overview",
+        "width": 820,
+        "scroll": 820,
+        "height": 2947
+      },
+      {
+        "view": "incidents",
+        "width": 820,
+        "scroll": 820,
+        "height": 3272
+      },
+      {
+        "view": "evidence",
+        "width": 820,
+        "scroll": 820,
+        "height": 3773
+      },
+      {
+        "view": "overview",
+        "width": 390,
+        "scroll": 390,
+        "height": 3798
+      },
+      {
+        "view": "incidents",
+        "width": 390,
+        "scroll": 390,
+        "height": 4393
+      },
+      {
+        "view": "evidence",
+        "width": 390,
+        "scroll": 390,
+        "height": 6068
+      },
+      {
+        "view": "overview",
+        "width": 320,
+        "scroll": 320,
+        "height": 4023
+      },
+      {
+        "view": "incidents",
+        "width": 320,
+        "scroll": 320,
+        "height": 4992
+      },
+      {
+        "view": "evidence",
+        "width": 320,
+        "scroll": 320,
+        "height": 5962
+      }
+    ],
+    "uncaught_errors": [],
+    "provider_calls": 0
+  },
+  "final_tablet_and_desktop_readability": {
+    "graph_checks": [
+      {
+        "width": 820,
+        "graph_title_min_px": 10.743405275779377,
+        "horizontal_overflow": false
+      },
+      {
+        "width": 1440,
+        "graph_title_min_px": 10.743405275779377,
+        "horizontal_overflow": false
+      }
+    ],
+    "tablet_axis_min_px": 10.767,
+    "uncaught_errors": []
+  },
+  "javascript_syntax": {
+    "app/web/app.js": "passed",
+    "app/web/workspace.js": "passed",
+    "app/web/visuals.js": "passed"
+  },
+  "dataset": {
+    "is_synthetic": true,
+    "events": 956,
+    "parse_failures": 0,
+    "services": 12,
+    "severity_counts": {
+      "INFO": 836,
+      "WARN": 66,
+      "ERROR": 52,
+      "FATAL": 2
+    },
+    "detected_candidates": 12,
+    "gap_seconds": 45,
+    "minimum_signals": 3,
+    "heuristic_relationships": 20,
+    "candidate_propagation_paths": 178,
+    "sha256": "91fe691ca6dd6307144391bf94459de95bdf7b572f9fcb8fe24df453b6975318"
+  },
+  "limits": [
+    "Synthetic scenarios are demonstration data, not real company incidents or a measured accuracy benchmark.",
+    "Service relationships and propagation paths are heuristics, not confirmed causes.",
+    "The live model-provider workflow was not exercised; local evidence packages were verified.",
+    "No changes were made to app/investigation_api.py, src/llm/, .env, or dependency manifests."
+  ]
+}

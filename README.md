@@ -74,18 +74,48 @@ LLM_MODEL=your_model_name
 
 Never commit `.env`, API keys, or other credentials. For workflows that do not explicitly load `.env`, export `OPENAI_API_KEY` in the process environment. Prefer offline tests and injected/fake model or pipeline clients when testing functionality that does not require a provider call.
 
-## JavaScript research console (recommended dashboard)
+## Tracework — JavaScript investigation workspace (recommended dashboard)
 
-A responsive vanilla JavaScript / HTML / CSS frontend and FastAPI backend are included. The console reuses the original parser, temporal graph, dependency inference, and artifact evaluation modules; no npm build or external JavaScript CDN is required.
+Tracework is the responsive local observability and investigation interface for the existing research framework. It uses vanilla JavaScript, HTML and CSS with FastAPI, rather than a separate Node build. The light, blue-accented interface follows the supplied dashboard reference; the original Streamlit application and research modules remain available.
 
-From the extracted repository root, with Python 3.10–3.12:
+From the repository root, using Python 3.10–3.12:
 
 ```bash
 python -m pip install -r requirements-dashboard.txt
 python -m uvicorn app.web_api:app --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000** in your browser. The app includes a triage overview, severity visualization, timestamp timeline, service counts, searchable and filterable log records, per-event evidence, inferred relationships, parse failures, JSON export, and a separate research evaluation page. Select a dataset or import a UTF-8 file (maximum 2 MiB / 2,000 physical lines). No API key is required for this deterministic console. Original LLM workflows are unchanged; it does not automatically invoke the model.
+Open **http://127.0.0.1:8000**. The default view is the saved historical OpenStack report, not live telemetry. Install the full sample or choose the clearly labeled synthetic practice incident to explore row-level workflows.
+
+| Workspace | Implemented behavior |
+|---|---|
+| Overview | Source-derived counts, severity breakdown, parse accounting, timelines, service onset signals |
+| Log explorer | Search, service/severity/time/exclusion filters, ALL/ANY field-condition builder, pagination, event inspection, import/export |
+| Incidents | Create, reopen, filter, resolve and delete local case metadata |
+| Investigation | Chronological events, explicit candidate selection, existing TF-IDF retrieval, operator-assigned supporting/contradicting temporal evidence |
+| Service topology | Provenance-labeled edges, node inspection, pan, zoom, service log drilldown |
+| Root cause analysis | Evidence-package preview, optional actual LLM hypothesis generation, deterministic verification, rank decomposition, JSON and Markdown exports |
+| AI investigator | Optional LLM question answering with retrieved evidence and validated event-reference IDs |
+| Evaluation | Run integrity status, verified metric comparison, baseline/ablation registry, robustness/performance artifact inspection |
+| Settings | Dataset management, source links, model configuration status and setup instructions |
+
+### Investigation walkthrough
+
+1. Select a dataset with raw events (the synthetic practice dataset is available for workflow testing only), or import a log file.
+2. Create an incident, select candidate events in the timeline or event details, then retrieve related logs.
+3. Explicitly classify related records as supporting or contradicting a candidate. Timing and lexical similarity do not establish causation.
+4. Open Root cause analysis and build the evidence package. Inspect its candidate/evidence references before opting into a provider call.
+5. To use the actual model, install the dashboard requirements and configure the server environment. Example for Windows PowerShell:
+
+```powershell
+$env:OPENAI_API_KEY = "your-key"
+$env:LOG_TRIAGE_MODEL = "gpt-4o-mini"
+python -m uvicorn app.web_api:app --host 127.0.0.1 --port 8000
+```
+
+Use the consent checkbox before each provider workflow. The adapter calls the existing `EvidenceBuilder`, `HypothesisGenerator`, `EvidenceVerifier` and `rank_hypotheses` directly over server-held parsed events. The UI does not execute the entire artifact-writing `run_incident_pipeline` or the full research experiment runner. Only explicitly annotated temporal evidence contributes to the interactive RCA workflow; retrieval is lexical, not embedding-based. The provider may abstain, reject a request or return an invalid response. No fallback fabricated hypotheses are displayed. Citation and relationship validation does not establish semantic or causal truth; heuristic scores are not probabilities. Provider charges may apply.
+
+The AI investigator answers individual questions using bounded retrieved context, not an autonomous agent. Case metadata (including title and event IDs) persists in browser localStorage; raw logs are not persisted there. Parsed event snapshots stay in bounded server memory (eight snapshots) and in the current browser page. Re-import the same data or reload the dataset if the session expires. Results and chat are session-only; export before refreshing. Do not use sensitive case titles or private logs without reviewing data-handling requirements. Server-side credentials are never exposed. Keep this application on localhost; it has no multi-user authentication.
 
 ### Real LogHub data
 
@@ -101,7 +131,26 @@ The downloader fetches both full samples into `data/real_loghub/`, rejects any f
 
 LogHub datasets are freely available for research or academic work subject to the upstream [license](https://github.com/logpai/loghub/blob/master/LICENSE). Cite Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu, and Michael R. Lyu, *Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics*, ISSRE 2023. Source: https://github.com/logpai/loghub. These historical samples have no verified RCA ground truth. Missing Linux severity remains unknown; heuristic dependency scores are not causal probabilities. No real-world accuracy is inferred from the saved synthetic evaluation runs.
 
-Keep the server bound to localhost; the console is not an authenticated production web service. Uploads are processed in memory, passed through existing redaction, and not sent to any LLM provider. Redaction is heuristic; review outputs before distributing. The graph has a 100,000-edge safety limit; metrics are marked unavailable if it is exceeded. Browser uploads are held for the current page session; export before refreshing.
+Keep the server bound to localhost; the console is not an authenticated production web service. Uploads are processed in memory and passed through existing redaction. They are not sent to an LLM during ingestion; optional provider calls require explicit consent. Redaction is heuristic; review outputs before distributing. The graph has a 100,000-edge safety limit; metrics are marked unavailable if it is exceeded. Browser uploads are held for the current page session; export before refreshing.
+
+### RCAEval incident telemetry (recommended for RCA research)
+
+RCAEval contains controlled fault-injection benchmark cases, not naturally occurring production outages. RE2 and RE3 supply logs and other telemetry; root-cause labels are provided separately. To obtain the repository's existing pilot case from the upstream Hugging Face dataset:
+
+```bash
+python -m pip install huggingface-hub pyarrow
+python -m scripts.download_rcaeval_index
+python -m scripts.download_rcaeval_case
+python -m scripts.prepare_rcaeval_pilot --before-seconds 30 --after-seconds 30
+```
+
+The index downloader now downloads and validates `cases.parquet` instead of repeating the case download. The case downloader retains its existing selected RE2-OB case; it separates ground truth from telemetry. The preparation script normalizes log and trace records and writes a manifest. Refresh the dashboard catalog to see **RCAEval prepared pilot**. The dashboard checks the prepared log and dependency artifact checksums against the local adapter manifest, uses trace-derived caller/callee edges, and does not read ground-truth labels. This checks local consistency, not independent upstream authenticity. If the normalized log exceeds 2,000 lines or 2 MiB, prepare a narrower window into an empty output folder or import a smaller, explicitly identified subset. Do not use a truncated window as a full benchmark case.
+
+Sources: [RCAEval repository](https://github.com/phamquiluan/RCAEval), [Hugging Face data](https://huggingface.co/datasets/phamquiluan/RCAEval), [Zenodo archives](https://zenodo.org/records/14590730). For actual production incident narratives rather than benchmark telemetry, see [Cloudflare postmortems](https://blog.cloudflare.com/tag/post-mortem/) and [public postmortem collection](https://github.com/danluu/post-mortems). Written postmortems are not raw logs and must not be converted into fabricated telemetry.
+
+### Verification and current limitations
+
+The updated dashboard and core evidence/LLM/ranking/retrieval tests passed 101 tests, with two full-LogHub tests skipped because raw downloads were unavailable. Chromium interaction tests against the FastAPI TestClient exercised the local workflows and a 390px viewport. Direct browser navigation was blocked by the testing environment; the harness forwarded requests to the actual API. The SDK/provider success path was tested using injected test doubles, not a live model. DNS restrictions prevented downloading LogHub and RCAEval files or installing missing packages. RCAEval manifest/trace loading was tested with a local test fixture, not the complete upstream case. Three pre-existing experiment bundles remain unverified and their results are withheld in the UI. No new real-world RCA accuracy is claimed.
 
 The previous Streamlit dashboard is still available for the complete legacy evaluation views (`python -m streamlit run app/dashboard.py`, after installing full requirements).
 
