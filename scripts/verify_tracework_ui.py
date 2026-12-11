@@ -87,8 +87,8 @@ def main():
         if args.in_process:
             page.expose_function('testBackend', forward)
             html = (args.project/'app/web/index.html').read_text()
-            styles = re.findall(r'<link[^>]*href="(/assets/[^\"]+\.css)"[^>]*>', html)
-            scripts = re.findall(r'<script[^>]*src="(/assets/[^\"]+\.js)"[^>]*></script>', html)
+            styles = re.findall(r'<link[^>]*href="(/assets/[^\"]+\.css)(?:\?[^\"]*)?"[^>]*>', html)
+            scripts = re.findall(r'<script[^>]*src="(/assets/[^\"]+\.js)(?:\?[^\"]*)?"[^>]*></script>', html)
             html = re.sub(r'<link[^>]*href="/assets/[^\"]+"[^>]*>', '', html)
             html = re.sub(r'<script[^>]*src="/assets/[^\"]+"[^>]*></script>', '', html)
             page.set_content(html)
@@ -115,6 +115,8 @@ def main():
         else:
             page.goto(args.base_url, wait_until='domcontentloaded')
         wait_js(page, "typeof state !== 'undefined' && state.data && !state.loading")
+        page.select_option('#dataset', 'openstack')
+        wait_js(page, "state.data.dataset_id === 'openstack' && !state.loading")
         assert page.evaluate('state.data.dataset_id') == 'openstack'
         checks.append('Initial archived report loads without a model call')
 
@@ -153,7 +155,7 @@ def main():
         page.screenshot(path=args.output/'incidents-desktop-900.png', full_page=False)
         page.set_viewport_size({'width':1440,'height':1000})
 
-        page.get_by_role('button', name='Open case', exact=True).first.click()
+        page.get_by_role('button', name='Open investigation', exact=True).first.click()
         expect(page.locator('#investigation')).to_be_visible()
         assert page.locator('.timeline-event:visible').count() > 0
         page.get_by_role('button', name='View root cause analysis', exact=True).click()

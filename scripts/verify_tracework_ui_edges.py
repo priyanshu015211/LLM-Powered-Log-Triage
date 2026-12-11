@@ -146,7 +146,7 @@ def main():
         page.locator('[data-view="incidents"]').click()
         page.get_by_role('button',name='Detect incidents',exact=True).click()
         wait_js(page,'cases.length===3')
-        assert page.locator('#incident-content .metric-icon svg').count()==4
+        assert page.locator('#incident-content .incident-stat').count()==4
         page.wait_for_timeout(4100)
         page.screenshot(path=args.output/'incidents-desktop.png',full_page=True)
         page.set_viewport_size({'width':1440,'height':900})
