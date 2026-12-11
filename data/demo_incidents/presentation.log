@@ -1,0 +1,122 @@
+2026-12-01 09:00:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:00:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:00:20 [INFO] database: Routine health check passed
+2026-12-01 09:00:30 [INFO] auth: Routine health check passed
+2026-12-01 09:00:35 [WARN] worker: Transient latency threshold crossed; subsequent probe normal
+2026-12-01 09:00:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:00:50 [INFO] worker: Routine health check passed
+2026-12-01 09:01:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:01:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:01:20 [INFO] database: Routine health check passed
+2026-12-01 09:01:30 [INFO] auth: Routine health check passed
+2026-12-01 09:01:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:01:50 [INFO] worker: Routine health check passed
+2026-12-01 09:02:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:02:00 [ERROR] database: Connection pool exhausted; active connections reached configured limit
+2026-12-01 09:02:04 [WARN] database: New connection request queued
+2026-12-01 09:02:08 [ERROR] checkout: Database connection acquisition timed out
+2026-12-01 09:02:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:02:12 [ERROR] checkout: Checkout request failed after storage timeout
+2026-12-01 09:02:16 [ERROR] gateway: Upstream checkout returned HTTP 503
+2026-12-01 09:02:20 [INFO] database: Routine health check passed
+2026-12-01 09:02:20 [WARN] worker: Order processing queue age elevated
+2026-12-01 09:02:24 [ERROR] checkout: Retry failed while waiting for database connection
+2026-12-01 09:02:28 [INFO] database: Connection usage declining after idle sessions released
+2026-12-01 09:02:30 [INFO] auth: Routine health check passed
+2026-12-01 09:02:36 [INFO] checkout: Checkout health probe succeeded
+2026-12-01 09:02:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:02:40 [INFO] gateway: Upstream checkout status recovered
+2026-12-01 09:02:50 [INFO] worker: Routine health check passed
+2026-12-01 09:03:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:03:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:03:20 [INFO] database: Routine health check passed
+2026-12-01 09:03:30 [INFO] auth: Routine health check passed
+2026-12-01 09:03:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:03:50 [INFO] worker: Routine health check passed
+2026-12-01 09:04:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:04:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:04:20 [INFO] database: Routine health check passed
+2026-12-01 09:04:30 [INFO] auth: Routine health check passed
+2026-12-01 09:04:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:04:45 [WARN] inventory: Transient latency threshold crossed; subsequent probe normal
+2026-12-01 09:04:50 [INFO] worker: Routine health check passed
+2026-12-01 09:05:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:05:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:05:20 [INFO] database: Routine health check passed
+2026-12-01 09:05:30 [INFO] auth: Routine health check passed
+2026-12-01 09:05:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:05:50 [INFO] worker: Routine health check passed
+2026-12-01 09:06:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:06:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:06:20 [INFO] database: Routine health check passed
+2026-12-01 09:06:30 [INFO] auth: Routine health check passed
+2026-12-01 09:06:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:06:50 [INFO] worker: Routine health check passed
+2026-12-01 09:07:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:07:00 [WARN] auth: Multiple authentication failures observed for account demo-user
+2026-12-01 09:07:03 [WARN] auth: Authentication denied: invalid credentials
+2026-12-01 09:07:06 [ERROR] auth: Authentication failure threshold exceeded for account demo-user
+2026-12-01 09:07:09 [WARN] gateway: Repeated rejected authentication requests detected
+2026-12-01 09:07:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:07:12 [ERROR] auth: Account protection policy activated; sign-in blocked
+2026-12-01 09:07:16 [ERROR] gateway: Authentication upstream rejected request
+2026-12-01 09:07:20 [INFO] database: Routine health check passed
+2026-12-01 09:07:20 [WARN] audit: Security alert: anomalous sign-in failure pattern
+2026-12-01 09:07:24 [INFO] auth: Account protection remains active
+2026-12-01 09:07:30 [INFO] auth: Routine health check passed
+2026-12-01 09:07:35 [INFO] audit: No successful sign-in observed in this alert window
+2026-12-01 09:07:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:07:50 [INFO] worker: Routine health check passed
+2026-12-01 09:08:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:08:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:08:20 [INFO] database: Routine health check passed
+2026-12-01 09:08:30 [INFO] auth: Routine health check passed
+2026-12-01 09:08:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:08:50 [INFO] worker: Routine health check passed
+2026-12-01 09:09:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:09:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:09:20 [INFO] database: Routine health check passed
+2026-12-01 09:09:30 [INFO] auth: Routine health check passed
+2026-12-01 09:09:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:09:50 [INFO] worker: Routine health check passed
+2026-12-01 09:10:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:10:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:10:20 [INFO] database: Routine health check passed
+2026-12-01 09:10:30 [INFO] auth: Routine health check passed
+2026-12-01 09:10:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:10:50 [INFO] worker: Routine health check passed
+2026-12-01 09:11:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:11:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:11:20 [INFO] database: Routine health check passed
+2026-12-01 09:11:30 [INFO] auth: Routine health check passed
+2026-12-01 09:11:30 [INFO] inventory: Deployment rollout started version demo-2
+2026-12-01 09:11:35 [ERROR] inventory: Startup failed: required configuration missing
+2026-12-01 09:11:39 [ERROR] inventory: Readiness probe failed; instance unavailable
+2026-12-01 09:11:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:11:43 [ERROR] checkout: Inventory lookup failed: upstream unavailable
+2026-12-01 09:11:47 [ERROR] gateway: Checkout request returned HTTP 503
+2026-12-01 09:11:50 [INFO] worker: Routine health check passed
+2026-12-01 09:11:51 [CRITICAL] inventory: No ready replicas available for inventory service
+2026-12-01 09:11:55 [WARN] worker: Order retry queue growing
+2026-12-01 09:11:59 [INFO] inventory: Rollback initiated to previous configuration
+2026-12-01 09:12:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:12:09 [INFO] inventory: Readiness probe succeeded
+2026-12-01 09:12:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:12:15 [INFO] checkout: Inventory request completed successfully
+2026-12-01 09:12:20 [INFO] database: Routine health check passed
+2026-12-01 09:12:30 [INFO] auth: Routine health check passed
+2026-12-01 09:12:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:12:50 [INFO] worker: Routine health check passed
+2026-12-01 09:13:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:13:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:13:20 [INFO] database: Routine health check passed
+2026-12-01 09:13:30 [INFO] auth: Routine health check passed
+2026-12-01 09:13:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:13:50 [INFO] worker: Routine health check passed
+2026-12-01 09:14:00 [INFO] gateway: Routine health check passed
+2026-12-01 09:14:05 [WARN] gateway: Transient latency threshold crossed; subsequent probe normal
+2026-12-01 09:14:10 [INFO] checkout: Routine health check passed
+2026-12-01 09:14:20 [INFO] database: Routine health check passed
+2026-12-01 09:14:30 [INFO] auth: Routine health check passed
+2026-12-01 09:14:40 [INFO] inventory: Routine health check passed
+2026-12-01 09:14:50 [INFO] worker: Routine health check passed
