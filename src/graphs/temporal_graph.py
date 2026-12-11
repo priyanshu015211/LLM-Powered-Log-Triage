@@ -12,6 +12,7 @@ from typing import Any, Mapping, Sequence
 import networkx as nx
 
 _UNSET = object()
+DEFAULT_MAX_TEMPORAL_EDGES = 1_000_000
 
 
 def _get(event: Any, key: str, default: Any = None) -> Any:
@@ -109,7 +110,7 @@ class TemporalEventGraph:
     Scaling: ``adjacent`` adds at most n-1 edges. ``window`` adds one edge per eligible
     (earlier, later) pair inside the window, i.e. roughly ``n * d`` edges where ``d`` is the
     mean number of events per window, so a dense burst (thousands of events inside one window)
-    grows quadratically in that burst size. ``max_edges`` is a resource guard: building stops with
+    grows quadratically in that burst size. ``max_edges`` defaults to 1,000,000 as a resource guard; pass None explicitly to disable it. Building stops with
     ``TemporalGraphLimitError`` (and leaves an empty graph) instead of exhausting memory.
     ``scripts/benchmark_temporal_window.py`` measures nodes, edges, runtime and peak memory.
 
@@ -121,7 +122,7 @@ class TemporalEventGraph:
         self,
         max_gap_seconds: float | None = 60.0,
         edge_strategy: str = "adjacent",
-        max_edges: int | None = None,
+        max_edges: int | None = DEFAULT_MAX_TEMPORAL_EDGES,
     ) -> None:
         self._validate_gap(max_gap_seconds)
         self._validate_strategy(edge_strategy, max_gap_seconds)

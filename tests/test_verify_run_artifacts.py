@@ -149,3 +149,14 @@ def test_verifier_cli_reports_valid_json_with_wrong_top_level_type_cleanly(
     )
     assert "AttributeError" not in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_verifier_rejects_empty_artifact_inventories(tmp_path: Path) -> None:
+    run_dir = tmp_path / "empty_inventory"
+    run_dir.mkdir()
+    _write_manifest(run_dir / "run_manifest.json", {})
+    _write_manifest(run_dir / "experiment_manifest.json", {})
+    result = verify_run_dir(run_dir)
+    assert result["ok"] is False
+    assert result["n_hash_failures"] == 2
+    assert all(item["status"] == "empty_artifact_inventory" for item in result["checks"])
