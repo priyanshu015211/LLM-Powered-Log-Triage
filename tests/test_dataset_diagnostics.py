@@ -156,8 +156,9 @@ def test_malformed_dependency_json_is_specific_after_integrity_check(prepared):
 
 
 @pytest.mark.parametrize(('data', 'code'), [
-    (b'x' * (web.MAX_BYTES + 1), 'dataset_byte_limit'),
-    (b'x\n' * (web.MAX_LINES + 1), 'dataset_line_limit'),
+    # Keep large payloads out of node IDs / PYTEST_CURRENT_TEST on Windows.
+    pytest.param(b'x' * (web.MAX_BYTES + 1), 'dataset_byte_limit', id='byte-limit'),
+    pytest.param(b'x\n' * (web.MAX_LINES + 1), 'dataset_line_limit', id='line-limit'),
 ])
 def test_prepared_workspace_limits_report_exact_limit(prepared, data, code):
     folder, manifest = prepared

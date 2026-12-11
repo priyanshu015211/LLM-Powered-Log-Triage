@@ -84,7 +84,10 @@ def test_six_detectable_bursts_exclude_warning_only_noise(showcase):
     for case, scenario in zip(found, expected):
         assert case['signal_count'] == scenario['expected_signal_count'] == 8
         assert case['error_count'] == scenario['expected_error_count']
-        assert datetime.fromisoformat(case['first_seen']) == datetime.fromisoformat(scenario['first_signal'])
+        # Python 3.10 requires an explicit UTC offset instead of a trailing Z.
+        first_seen = datetime.fromisoformat(case['first_seen'].replace('Z', '+00:00'))
+        first_signal = datetime.fromisoformat(scenario['first_signal'].replace('Z', '+00:00'))
+        assert first_seen == first_signal
         assert set(case['candidate_ids']) <= set(case['signal_ids']) <= events.keys()
         assert not any('Optional request hint' in events[event_id]['message'] for event_id in case['signal_ids'])
     assert found == client.post('/api/workspace/detect', json={'token': showcase['workspace_token']}).json()['incidents']

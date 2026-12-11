@@ -73,7 +73,10 @@ def test_default_detection_finds_twelve_separated_bursts_without_noise(lab):
         assert incident['signal_count'] == scenario['expected_signal_count'] == 8
         assert incident['error_count'] == scenario['expected_error_count']
         assert incident['severity'] == scenario['expected_detection_severity']
-        assert datetime.fromisoformat(incident['first_seen']) == datetime.fromisoformat(scenario['first_signal'])
+        # Python 3.10 requires an explicit UTC offset instead of a trailing Z.
+        first_seen = datetime.fromisoformat(incident['first_seen'].replace('Z', '+00:00'))
+        first_signal = datetime.fromisoformat(scenario['first_signal'].replace('Z', '+00:00'))
+        assert first_seen == first_signal
         assert set(incident['candidate_ids']) <= set(incident['signal_ids']) <= records.keys()
         assert all(records[event_id]['severity'] in {'ERROR', 'CRITICAL', 'FATAL'}
                    for event_id in incident['candidate_ids'])
