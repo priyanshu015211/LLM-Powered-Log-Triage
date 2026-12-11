@@ -33,6 +33,7 @@ WEB = ROOT / 'app' / 'web'
 EXCERPTS = ROOT / 'data' / 'loghub_excerpts'
 MAX_BYTES = 2 * 1024 * 1024
 MAX_LINES = 2000
+MAX_DEPENDENCY_EDGES = 2000
 GRAPH_CONFIG = replace(CONFIG, max_temporal_edges=100_000)
 NAMES = {'openstack': 'OpenStack', 'linux': 'Linux syslog'}
 app = FastAPI(title='Log Triage | Research Console', version='2.0')
@@ -57,6 +58,20 @@ def home():
     return FileResponse(WEB / 'index.html')
 
 
+@app.get('/api/health')
+def health():
+    # Dataset validation and optional LLM configuration are separate from reachability.
+    return {'status': 'ok', 'service': 'tracework', 'scope': 'local_api'}
+
+
+class WorkspaceLimitError(ValueError):
+    """A known input limit, distinguishable from malformed dataset content."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -65,17 +80,17 @@ def read_bounded(path: Path) -> bytes:
     with path.open('rb') as file:
         data = file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise ValueError('File exceeds the 2 MiB limit.')
+        raise WorkspaceLimitError('dataset_byte_limit', f'File exceeds the 2 MiB limit ({MAX_BYTES:,} bytes).')
     return data
 
 
 def parse_bytes(data: bytes, filename: str, parser: str, year: int, *, source_name: str | None = None, dependencies: list[dict] | None = None) -> dict[str, Any]:
     if len(data) > MAX_BYTES:
-        raise ValueError('File exceeds the 2 MiB limit.')
+        raise WorkspaceLimitError('dataset_byte_limit', f'File exceeds the 2 MiB limit ({MAX_BYTES:,} bytes).')
     text = data.decode('utf-8-sig', errors='replace')
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
-        raise ValueError(f'Maximum {MAX_LINES:,} physical lines per analysis. Split larger files first.')
+        raise WorkspaceLimitError('dataset_line_limit', f'Dataset contains {len(lines):,} physical lines; the workspace limit is {MAX_LINES:,}.')
     registry = build_parsers(default_year=year)
     registry.update(openstack=OpenStackParser(), linux_syslog=LinuxSyslogParser(year))
     result = ingest_lines(lines, source_name or filename, IngestConfig(parser=parser, default_year=year,
@@ -118,6 +133,134 @@ def parse_bytes(data: bytes, filename: str, parser: str, year: int, *, source_na
             'paths': paths, 'raw_available': True}
 
 
+def _artifact_name(path: Path) -> str:
+    """Expose only a known project-relative filename, never an absolute host path."""
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _recovery(dataset_id: str, *, smaller: bool = False) -> str:
+    if dataset_id == 'rcaeval-pilot':
+        if smaller:
+            return ('Prepare a smaller RCAEval time window, keeping its logs, dependencies and '
+                    'manifest together. The workspace accepts at most 2 MiB per file, '
+                    '2,000 log lines and 2,000 dependency edges.')
+        return ('Prepare the RCAEval pilot again so normalized_logs.jsonl, service_dependencies.json '
+                'and adapter_manifest.json come from the same run. Then retry this dataset.')
+    if dataset_id == 'presentation-demo':
+        return ('Copy data/demo_incidents/presentation.log from the incident-demo update into '
+                'this project, then retry. Keep the original synthetic demo file unchanged.')
+    if dataset_id == 'demo':
+        return ('Restore data/synthetic_review1_incident.log from the project package, then retry. '
+                'You can also select Presentation incidents (synthetic).')
+    return 'Restore the bundled excerpt from the project package, then retry.'
+
+
+def _dataset_error(dataset_id: str, code: str, message: str, *, path: Path | None = None,
+                   recovery: str | None = None) -> HTTPException:
+    detail = {'code': code, 'message': message, 'recovery': recovery or _recovery(dataset_id),
+              'dataset_id': dataset_id}
+    if path is not None:
+        detail['artifact'] = _artifact_name(path)
+    return HTTPException(422, detail)
+
+
+def _read_dataset_file(path: Path, dataset_id: str) -> bytes:
+    try:
+        return read_bounded(path)
+    except FileNotFoundError as exc:
+        raise _dataset_error(dataset_id, 'dataset_file_missing',
+                             f'Required dataset file is missing: {_artifact_name(path)}.', path=path) from exc
+    except WorkspaceLimitError as exc:
+        raise _dataset_error(dataset_id, exc.code, str(exc), path=path,
+                             recovery=_recovery(dataset_id, smaller=True)) from exc
+    except OSError as exc:
+        raise _dataset_error(dataset_id, 'dataset_file_unreadable',
+                             f'Cannot read dataset file: {_artifact_name(path)}.', path=path,
+                             recovery='Check that this file exists and the local server can read it, then retry.') from exc
+
+
+def _read_dataset_json(data: bytes, path: Path, dataset_id: str) -> Any:
+    try:
+        return json.loads(data)
+    except (ValueError, UnicodeError) as exc:
+        raise _dataset_error(dataset_id, 'dataset_invalid_json',
+                             f'{path.name} does not contain valid JSON.', path=path) from exc
+
+
+def _parse_dataset(data: bytes, path: Path, dataset_id: str, parser: str, year: int,
+                   **kwargs: Any) -> dict[str, Any]:
+    try:
+        return parse_bytes(data, path.name, parser, year, **kwargs)
+    except WorkspaceLimitError as exc:
+        raise _dataset_error(dataset_id, exc.code, str(exc), path=path,
+                             recovery=_recovery(dataset_id, smaller=True)) from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        # Do not return exception text: parser/graph failures can contain log values.
+        raise _dataset_error(dataset_id, 'dataset_invalid_logs',
+                             f'{path.name} could not be processed with the expected {parser} format.',
+                             path=path) from exc
+
+
+def _prepared_dataset(path: Path) -> dict[str, Any]:
+    dataset_id = 'rcaeval-pilot'
+    manifest_path = path.parent / 'adapter_manifest.json'
+    deps_path = path.parent / 'service_dependencies.json'
+    manifest = _read_dataset_json(_read_dataset_file(manifest_path, dataset_id), manifest_path, dataset_id)
+    if not isinstance(manifest, dict):
+        raise _dataset_error(dataset_id, 'dataset_invalid_manifest',
+                             'adapter_manifest.json must contain a JSON object.', path=manifest_path)
+    source = manifest.get('pipeline_source_name')
+    artifacts = manifest.get('artifacts')
+    if not isinstance(source, str) or not source.strip() or not isinstance(artifacts, dict):
+        raise _dataset_error(dataset_id, 'dataset_invalid_manifest',
+                             'The prepared manifest needs a valid source name and artifact checksums.', path=manifest_path)
+    if (manifest.get('ground_truth_loaded') is not False or
+            manifest.get('root_cause_label_exposed_to_pipeline') is not False):
+        raise _dataset_error(dataset_id, 'dataset_ground_truth_isolation',
+                             'The prepared manifest does not confirm that root-cause labels were excluded.',
+                             path=manifest_path)
+    raw = _read_dataset_file(path, dataset_id)
+    deps_raw = _read_dataset_file(deps_path, dataset_id)
+    for artifact, contents in ((path, raw), (deps_path, deps_raw)):
+        entry = artifacts.get(artifact.name)
+        digest = entry.get('sha256') if isinstance(entry, dict) else None
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdefABCDEF' for c in digest):
+            raise _dataset_error(dataset_id, 'dataset_invalid_manifest',
+                                 f'The prepared manifest has no valid SHA-256 for {artifact.name}.', path=manifest_path)
+        if digest.lower() != sha(contents):
+            raise _dataset_error(dataset_id, 'dataset_checksum_mismatch',
+                                 f'{artifact.name} does not match the checksum in adapter_manifest.json.', path=artifact)
+    dependencies = _read_dataset_json(deps_raw, deps_path, dataset_id)
+    edges = dependencies.get('edges') if isinstance(dependencies, dict) else None
+    if not isinstance(edges, list):
+        raise _dataset_error(dataset_id, 'dataset_invalid_dependencies',
+                             'service_dependencies.json must contain an edges array.', path=deps_path)
+    if len(edges) > MAX_DEPENDENCY_EDGES:
+        raise _dataset_error(dataset_id, 'dataset_edge_limit',
+                             f'The prepared dataset contains {len(edges):,} dependency edges; the limit is {MAX_DEPENDENCY_EDGES:,}.', path=deps_path,
+                             recovery=_recovery(dataset_id, smaller=True))
+    deps = []
+    for index, edge in enumerate(edges, 1):
+        if (not isinstance(edge, dict) or
+                any(not isinstance(edge.get(key), str) or not edge[key].strip()
+                    for key in ('consumer_service', 'dependency_service')) or
+                type(edge.get('call_count')) is not int or edge['call_count'] < 0):
+            raise _dataset_error(dataset_id, 'dataset_invalid_dependencies',
+                                 f'Dependency edge {index} needs two service names and a non-negative integer call_count.',
+                                 path=deps_path)
+        deps.append({'consumer': edge['consumer_service'], 'provider': edge['dependency_service'],
+                     'source': 'trace_parent_child_call', 'confidence': 1.0,
+                     'observation_count': edge['call_count']})
+    payload = _parse_dataset(raw, path, dataset_id, 'jsonl', 2026,
+                             source_name=source, dependencies=deps)
+    payload['report']['prepared_artifacts_match_manifest'] = True
+    payload['report']['prepared_window'] = manifest.get('window')
+    return payload
+
+
 def full_state(kind: str) -> str:
     target = DATA_DIR / DATASETS[kind]['file']
     if not target.is_file():
@@ -150,37 +293,17 @@ def _verified_full(kind: str, data: bytes) -> dict[str, Any]:
 def dataset(dataset_id: str):
     if dataset_id == 'presentation-demo':
         path = ROOT / 'data/demo_incidents/presentation.log'
-        payload = parse_bytes(read_bounded(path), path.name, 'project', 2026)
+        payload = _parse_dataset(_read_dataset_file(path, dataset_id), path, dataset_id, 'project', 2026)
         return register({**payload, 'dataset_id': dataset_id, 'name': 'Presentation incidents (synthetic)',
                          'state': 'synthetic', 'source': None, 'is_synthetic': True,
                          'data_type': 'synthetic demonstration logs; not actual company incidents'})
     if dataset_id in ('demo', 'rcaeval-pilot'):
         demo = dataset_id == 'demo'
         path = ROOT / ('data/synthetic_review1_incident.log' if demo else 'data/rcaeval_prepared/incident_001/normalized_logs.jsonl')
-        try:
-            if demo:
-                payload = parse_bytes(read_bounded(path), path.name, 'project', 2026)
-            else:
-                manifest = json.loads(read_bounded(path.parent / 'adapter_manifest.json'))
-                raw = read_bounded(path)
-                deps_raw = read_bounded(path.parent / 'service_dependencies.json')
-                for name, contents in ((path.name, raw), ('service_dependencies.json', deps_raw)):
-                    if manifest['artifacts'][name]['sha256'] != sha(contents):
-                        raise ValueError('Prepared artifact checksum mismatch.')
-                if manifest.get('ground_truth_loaded') is not False or manifest.get('root_cause_label_exposed_to_pipeline') is not False:
-                    raise ValueError('Prepared manifest does not attest to ground-truth isolation.')
-                edges = json.loads(deps_raw)['edges']
-                if len(edges) > 2000:
-                    raise ValueError('Too many prepared dependency edges.')
-                deps = [{'consumer': e['consumer_service'], 'provider': e['dependency_service'],
-                         'source': 'trace_parent_child_call', 'confidence': 1.0,
-                         'observation_count': e['call_count']} for e in edges]
-                payload = parse_bytes(raw, path.name, 'jsonl', 2026,
-                                      source_name=manifest['pipeline_source_name'], dependencies=deps)
-                payload['report']['prepared_artifacts_match_manifest'] = True
-                payload['report']['prepared_window'] = manifest.get('window')
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise HTTPException(422, 'Dataset missing, invalid, or exceeds workspace limits. Verify the prepared manifest and use a smaller window.') from exc
+        if demo:
+            payload = _parse_dataset(_read_dataset_file(path, dataset_id), path, dataset_id, 'project', 2026)
+        else:
+            payload = _prepared_dataset(path)
         return register({**payload, 'dataset_id': dataset_id, 'name': 'Synthetic practice incident' if demo else 'RCAEval prepared pilot', 'state': 'synthetic' if demo else 'prepared', 'source': None if demo else 'https://huggingface.co/datasets/phamquiluan/RCAEval', 'is_synthetic': demo if demo else None, 'data_type': 'synthetic fixture' if demo else 'locally prepared benchmark telemetry; provenance not independently verified'})
     kind = dataset_id.removesuffix('-excerpt')
     if kind not in DATASETS or dataset_id not in (kind, f'{kind}-excerpt'):
@@ -188,7 +311,7 @@ def dataset(dataset_id: str):
     spec = DATASETS[kind]
     if dataset_id.endswith('-excerpt'):
         path = EXCERPTS / ('OpenStack_excerpt.txt' if kind == 'openstack' else 'Linux_excerpt.txt')
-        payload = parse_bytes(read_bounded(path), path.name, spec['parser'], 2005)
+        payload = _parse_dataset(_read_dataset_file(path, dataset_id), path, dataset_id, spec['parser'], 2005)
         state = 'excerpt'
     else:
         state = full_state(kind)
