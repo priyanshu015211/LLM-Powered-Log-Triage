@@ -1,12 +1,13 @@
 """Phase 3 unit tests: RCA experiment runner, manifests, ablations, verification, and reproduction."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
-from evaluation.schemas import IncidentCase, IncidentPrediction, ModelConfigSnapshot
+from evaluation.schemas import IncidentInput, IncidentPrediction, ModelConfigSnapshot
 from experiments.rca_experiment_runner import (
     MANIFEST_SCHEMA_VERSION,
     ExperimentConfig,
@@ -67,8 +68,10 @@ def test_single_baseline_run_writes_complete_artifacts_and_verifies(tmp_path: Pa
     assert len(pred_lines) == 4
 
     # Verify checksums
+    assert not (out_dir / "pipeline_outputs").exists()
     verification = verify_experiment_dir(out_dir)
     assert verification["ok"] is True
+    assert verification["errors"] == []
     assert verification["n_hash_failures"] == 0
     assert verification["n_hashes_checked"] >= 7
 
@@ -106,7 +109,8 @@ def test_partial_failure_adapter_records_partial_failure_status(tmp_path: Path) 
         def config_snapshot(self) -> ModelConfigSnapshot:
             return ModelConfigSnapshot(method_name="partial_fail_mock")
 
-        def run_case(self, case: IncidentCase) -> IncidentPrediction:
+        def run_case(self, case: IncidentInput) -> IncidentPrediction:
+            assert isinstance(case, IncidentInput)
             if case.case_id == "syn_inc_001":
                 return IncidentPrediction(
                     case_id=case.case_id,
@@ -118,7 +122,7 @@ def test_partial_failure_adapter_records_partial_failure_status(tmp_path: Path) 
             return IncidentPrediction(
                 case_id=case.case_id,
                 status="ok",
-                ranked_services=[case.root_cause_service],
+                ranked_services=[case.candidate_services[0]],
                 latency_ms=1.0,
             )
 
@@ -141,14 +145,21 @@ def test_partial_failure_adapter_records_partial_failure_status(tmp_path: Path) 
 
 
 def test_blocked_llm_baseline_and_unsupported_baseline_rejected(tmp_path: Path) -> None:
+    # B1 is implemented but needs an injected client; without injection the run must
+    # fail explicitly instead of substituting another adapter.
     blocked_cfg = ExperimentConfig(
         experiment_name="blocked",
         run_kind="baseline",
         target_name="B1_direct_llm",
         dataset_path=str(SYNTHETIC_RCA_FIXTURE),
     )
-    with pytest.raises(NotImplementedError, match="blocked pending teammate modules"):
-        run_rca_experiment(blocked_cfg, out_root=tmp_path)
+    out_dir, blocked_manifest = run_rca_experiment(
+        blocked_cfg, out_root=tmp_path, experiment_id="exp_no_injection"
+    )
+    assert blocked_manifest["status"] == "failed"
+    assert blocked_manifest["error"]["type"] == "LLMAdapterConfigurationError"
+    assert "requires explicit dependency injection" in blocked_manifest["error"]["message"]
+    assert not (out_dir / "predictions.jsonl").exists()
 
     bad_cfg = ExperimentConfig(
         experiment_name="unknown",
@@ -161,17 +172,25 @@ def test_blocked_llm_baseline_and_unsupported_baseline_rejected(tmp_path: Path) 
     assert bad_manifest["error"]["type"] == "ValueError"
 
 
-def test_cli_blocks_llm_baseline_with_exit_code_2(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        runner_main([
-            "--baseline",
-            "B1_direct_llm",
-            "--dataset",
-            str(SYNTHETIC_RCA_FIXTURE),
-            "--out-root",
-            str(tmp_path),
-        ])
-    assert exc_info.value.code == 2
+def test_cli_blocks_llm_baseline_without_injection(tmp_path: Path) -> None:
+    # The CLI has no injection transport, so an LLM baseline records a failed run
+    # rather than silently borrowing a deterministic baseline.
+    exit_code = runner_main([
+        "--baseline",
+        "B1_direct_llm",
+        "--dataset",
+        str(SYNTHETIC_RCA_FIXTURE),
+        "--out-root",
+        str(tmp_path),
+        "--experiment-id",
+        "exp_cli_no_injection",
+    ])
+    assert exit_code == 1
+    manifest = json.loads(
+        (tmp_path / "exp_cli_no_injection" / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["status"] == "failed"
+    assert manifest["error"]["type"] == "LLMAdapterConfigurationError"
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +202,7 @@ def test_verifier_detects_modified_and_missing_artifacts(tmp_path: Path) -> None
     cfg = ExperimentConfig(
         experiment_name="verify_tamper",
         run_kind="baseline",
-        target_name="majority_service",
+        target_name="first_error_timestamp",
         dataset_path=str(SYNTHETIC_RCA_FIXTURE),
     )
     out_dir, _ = run_rca_experiment(cfg, out_root=tmp_path, experiment_id="exp_tamper")
@@ -199,6 +218,50 @@ def test_verifier_detects_modified_and_missing_artifacts(tmp_path: Path) -> None
     res_miss = verify_experiment_dir(out_dir)
     assert res_miss["ok"] is False
     assert any(c["artifact"] == "predictions.jsonl" and c["status"] == "missing" for c in res_miss["checks"])
+
+
+@pytest.mark.parametrize(
+    ("change", "expected_error"),
+    [
+        ("empty_manifest", "required artifacts missing"),
+        ("unlisted_prediction", "required artifacts missing"),
+        ("divergent_map", "differs from the manifest's payload checksum map"),
+        ("divergent_inventory", "output_artifacts differs"),
+        ("status_mismatch", "status differs from the manifest"),
+    ],
+)
+def test_verifier_rejects_inconsistent_manifests_without_hash_failures(
+    tmp_path: Path, change: str, expected_error: str
+) -> None:
+    config = ExperimentConfig(
+        experiment_name="verify_coverage",
+        run_kind="baseline",
+        target_name="first_error_timestamp",
+        dataset_path=str(SYNTHETIC_RCA_FIXTURE),
+    )
+    directory, manifest = run_rca_experiment(config, out_root=tmp_path)
+    checksums_path = directory / "checksums.json"
+    checksums = json.loads(checksums_path.read_bytes())
+    if change == "empty_manifest":
+        manifest["checksums"] = {}
+        manifest["output_artifacts"] = []
+    elif change == "divergent_inventory":
+        manifest["output_artifacts"].remove("predictions.jsonl")
+    elif change == "status_mismatch":
+        manifest["status"] = "failed"
+    else:
+        del checksums["predictions.jsonl"]
+        checksums_path.write_text(json.dumps(checksums), encoding="utf-8")
+        manifest["checksums"]["checksums.json"] = hashlib.sha256(checksums_path.read_bytes()).hexdigest()
+        if change == "unlisted_prediction":
+            del manifest["checksums"]["predictions.jsonl"]
+            manifest["output_artifacts"].remove("predictions.jsonl")
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    report = verify_experiment_dir(directory)
+    assert report["n_hash_failures"] == 0
+    assert report["ok"] is False
+    assert any(expected_error in error for error in report["errors"])
 
 
 # ---------------------------------------------------------------------------
@@ -254,21 +317,228 @@ def test_pipeline_clustering_ablations_execute_and_verify(tmp_path: Path) -> Non
         out_dir, manifest = run_pipeline_ablation(cfg, out_root=tmp_path, experiment_id=f"exp_{ab_id}")
         assert manifest["status"] == "completed"
         assert manifest["evaluation_summary"]["n_events"] == 10
-        assert verify_experiment_dir(out_dir)["ok"] is True
+        verification = verify_experiment_dir(out_dir)
+        assert verification["ok"] is True
+        assert verification["errors"] == []
+
+
+@pytest.mark.parametrize(
+    ("change", "artifact", "expected_error"),
+    [
+        ("missing_file", "events.jsonl", "pipeline artifact missing from outer manifest"),
+        ("missing_file", "templates.json", "pipeline artifact missing from outer manifest"),
+        ("digest_conflict", "events.jsonl", "pipeline artifact digest differs between manifests"),
+        ("nested_omission", "templates.json", "outer pipeline artifact missing from nested manifest"),
+        ("unsafe_path", "../summary.json", "unsafe pipeline run manifest artifact path"),
+    ],
+)
+def test_verifier_reconciles_nested_pipeline_artifact_inventory(
+    tmp_path: Path, change: str, artifact: str, expected_error: str
+) -> None:
+    config = ExperimentConfig(
+        experiment_name="verify_pipeline_inventory",
+        run_kind="ablation",
+        target_name="pipeline_default",
+        dataset_path=str(SYNTHETIC_LOG_FIXTURE),
+    )
+    directory, manifest = run_pipeline_ablation(config, out_root=tmp_path)
+    checksums_path = directory / "checksums.json"
+    nested_path = directory / "pipeline_outputs" / "run_manifest.json"
+    checksums = json.loads(checksums_path.read_bytes())
+    nested = json.loads(nested_path.read_bytes())
+    outer_name = f"pipeline_outputs/{artifact}"
+
+    if change == "missing_file":
+        assert artifact in nested["artifacts"]
+        (directory / outer_name).unlink()
+        del checksums[outer_name]
+        manifest["output_artifacts"].remove(outer_name)
+    else:
+        if change == "nested_omission":
+            del nested["artifacts"][artifact]
+        else:
+            nested["artifacts"][artifact] = "0" * 64
+        nested_path.write_text(json.dumps(nested), encoding="utf-8")
+        checksums["pipeline_outputs/run_manifest.json"] = hashlib.sha256(nested_path.read_bytes()).hexdigest()
+
+    checksums_path.write_text(json.dumps(checksums), encoding="utf-8")
+    manifest["checksums"] = {
+        **checksums,
+        "checksums.json": hashlib.sha256(checksums_path.read_bytes()).hexdigest(),
+    }
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    verification = verify_experiment_dir(directory)
+    assert verification["n_hash_failures"] == 0
+    assert verification["ok"] is False
+    assert any(expected_error in error and artifact in error for error in verification["errors"])
+
+
+def _write_split_fixture(
+    path: Path,
+    *,
+    train_services: list[str],
+    test_services: list[str],
+    dev_services: list[str] | None = None,
+) -> Path:
+    cases = []
+    for idx, svc in enumerate(train_services, start=1):
+        cases.append({
+            "case_id": f"train_{idx:03d}",
+            "split": "train",
+            "description": f"Training incident {idx}",
+            "fault_type": "synthetic",
+            "root_cause_service": svc,
+            "root_cause_event_id": None,
+            "candidate_services": ["db", "api", "cache"],
+            "log_lines": [f"2026-10-11 10:00:0{idx % 10} [ERROR] {svc}: synthetic failure"],
+        })
+    for idx, svc in enumerate(dev_services or [], start=1):
+        cases.append({
+            "case_id": f"dev_{idx:03d}",
+            "split": "dev",
+            "description": f"Dev incident {idx}",
+            "fault_type": "synthetic",
+            "root_cause_service": svc,
+            "root_cause_event_id": None,
+            "candidate_services": ["db", "api", "cache"],
+            "log_lines": [f"2026-10-11 11:00:0{idx % 10} [ERROR] {svc}: synthetic failure"],
+        })
+    for idx, svc in enumerate(test_services, start=1):
+        cases.append({
+            "case_id": f"test_{idx:03d}",
+            "split": "test",
+            "description": f"Test incident {idx}",
+            "fault_type": "synthetic",
+            "root_cause_service": svc,
+            "root_cause_event_id": None,
+            "candidate_services": ["db", "api", "cache"],
+            "log_lines": [f"2026-10-11 12:00:0{idx % 10} [ERROR] {svc}: synthetic failure"],
+        })
+    payload = {
+        "schema_version": "1.0.0",
+        "dataset_name": "synthetic-split-test",
+        "dataset_version": "1.0.0",
+        "source": "unit-test",
+        "license": "test",
+        "is_synthetic": True,
+        "cases": cases,
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return path
 
 
 def test_cli_suite_and_list_commands(tmp_path: Path) -> None:
     assert runner_main(["--list-baselines"]) == 0
     assert runner_main(["--list-ablations"]) == 0
+    split_fixture = _write_split_fixture(
+        tmp_path / "split_fixture.json",
+        train_services=["api", "api", "db"],
+        test_services=["db", "cache"],
+    )
+    out_dir = tmp_path / "suite_out"
     rc = runner_main([
         "--suite",
         "--dataset",
-        str(SYNTHETIC_RCA_FIXTURE),
+        str(split_fixture),
+        "--split",
+        "test",
         "--out-root",
-        str(tmp_path),
+        str(out_dir),
     ])
     assert rc == 0
-    created_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+    created_dirs = [p for p in out_dir.iterdir() if p.is_dir()]
     assert len(created_dirs) == 3
     for d in created_dirs:
         assert verify_experiment_dir(d)["ok"] is True
+
+
+def test_majority_baseline_smoke_only_fixture_rejected(tmp_path: Path) -> None:
+    cfg = ExperimentConfig(
+        experiment_name="smoke_majority_rejected",
+        run_kind="baseline",
+        target_name="majority_service",
+        dataset_path=str(SYNTHETIC_RCA_FIXTURE),
+    )
+    out_dir, manifest = run_rca_experiment(cfg, out_root=tmp_path, experiment_id="exp_smoke_maj")
+    assert manifest["status"] == "failed"
+    assert manifest["error"]["type"] == "ValueError"
+    assert manifest["evaluation_summary"] is None or "rca_metrics" not in (manifest["evaluation_summary"] or {})
+    assert verify_experiment_dir(out_dir)["ok"] is True
+
+
+def test_majority_baseline_uses_train_split_only_and_is_invariant_to_test_labels(tmp_path: Path) -> None:
+    ds_a = _write_split_fixture(
+        tmp_path / "ds_a.json",
+        train_services=["api", "api", "api", "db"],
+        test_services=["db", "cache"],
+    )
+    ds_b = _write_split_fixture(
+        tmp_path / "ds_b.json",
+        train_services=["api", "api", "api", "db"],
+        test_services=["api", "api"],
+    )
+
+    cfg_a = ExperimentConfig(
+        experiment_name="maj_a",
+        run_kind="baseline",
+        target_name="majority_service",
+        dataset_path=str(ds_a),
+        split="test",
+    )
+    cfg_b = ExperimentConfig(
+        experiment_name="maj_b",
+        run_kind="baseline",
+        target_name="majority_service",
+        dataset_path=str(ds_b),
+        split="test",
+    )
+
+    dir_a, man_a = run_rca_experiment(cfg_a, out_root=tmp_path, experiment_id="exp_maj_a")
+    dir_b, man_b = run_rca_experiment(cfg_b, out_root=tmp_path, experiment_id="exp_maj_b")
+
+    assert man_a["status"] == "completed"
+    assert man_b["status"] == "completed"
+    assert man_a["dataset"]["train_case_ids"] == ["train_001", "train_002", "train_003", "train_004"]
+    assert man_a["dataset"]["eval_case_ids"] == ["test_001", "test_002"]
+    assert set(man_a["dataset"]["train_case_ids"]).isdisjoint(set(man_a["dataset"]["eval_case_ids"]))
+
+    preds_a = [json.loads(line) for line in (dir_a / "predictions.jsonl").read_text(encoding="utf-8").splitlines()]
+    preds_b = [json.loads(line) for line in (dir_b / "predictions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [p["ranked_services"] for p in preds_a] == [["api", "db", "cache"], ["api", "db", "cache"]]
+    assert [p["ranked_services"] for p in preds_b] == [p["ranked_services"] for p in preds_a]
+    assert man_a["evaluation_summary"]["rca_metrics"]["top_1_accuracy"] == pytest.approx(0.0)
+    assert man_b["evaluation_summary"]["rca_metrics"]["top_1_accuracy"] == pytest.approx(1.0)
+
+
+def test_majority_baseline_rejects_train_as_eval_split_and_duplicate_ids(tmp_path: Path) -> None:
+    ds = _write_split_fixture(
+        tmp_path / "ds.json",
+        train_services=["api", "db"],
+        test_services=["db"],
+    )
+    bad_eval_cfg = ExperimentConfig(
+        experiment_name="maj_eval_train",
+        run_kind="baseline",
+        target_name="majority_service",
+        dataset_path=str(ds),
+        split="train",
+    )
+    _, man = run_rca_experiment(bad_eval_cfg, out_root=tmp_path, experiment_id="exp_bad_eval")
+    assert man["status"] == "failed"
+    assert man["error"]["type"] == "ValueError"
+
+    raw = json.loads(ds.read_text(encoding="utf-8"))
+    raw["cases"][2]["case_id"] = raw["cases"][0]["case_id"]
+    dup_ds = tmp_path / "dup_ds.json"
+    dup_ds.write_text(json.dumps(raw), encoding="utf-8")
+    dup_cfg = ExperimentConfig(
+        experiment_name="dup_ids",
+        run_kind="baseline",
+        target_name="majority_service",
+        dataset_path=str(dup_ds),
+        split="test",
+    )
+    _, dup_man = run_rca_experiment(dup_cfg, out_root=tmp_path, experiment_id="exp_dup")
+    assert dup_man["status"] == "failed"
+    assert dup_man["error"]["type"] == "ValidationError"

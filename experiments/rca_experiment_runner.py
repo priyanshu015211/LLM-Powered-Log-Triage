@@ -10,8 +10,11 @@ This module complements ``experiments/run_experiments.py`` (which wraps the raw-
   - Log-pipeline clustering ablations (``pipeline_default``,
     ``pipeline_ablate_raw_message``, ``pipeline_ablate_dbscan``,
     ``pipeline_ablate_kmeans``, ``pipeline_ablate_sentence_transformer``).
-- Explicit rejection of blocked LLM baselines (``B1_direct_llm``,
-  ``B2_semantic_only_llm``, ``B3_evidence_grounded_llm``) and pending LLM ablations.
+- LLM adapters (``B1_direct_llm``, ``B2_semantic_only_llm``,
+  ``B3_evidence_grounded_llm``) constructed only from explicitly injected
+  dependencies (``LLMAdapterInjection``); no provider client, encoder download or
+  dependency graph is created automatically.
+- Explicit rejection of pending LLM ablations.
 - Isolated per-run directories (``artifacts/experiments/<experiment_id>/``) with
   ``config.json``, ``manifest.json``, ``predictions.jsonl``, ``evaluation.json``,
   ``summary.json``, ``environment.json``, ``checksums.json``, and ``run.log``.
@@ -22,16 +25,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import platform
 import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
-from pathlib import Path
-from typing import Any, Literal
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from typing import Any, Callable, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,15 +48,27 @@ from evaluation.baselines import (
     MajorityServiceBaseline,
     build_pending_rca_baseline,
 )
-from evaluation.dataset_loader import load_rca_fixture
+from evaluation.dataset_loader import (
+    LabelAuditReport,
+    load_comparison_inputs,
+    load_comparison_truths,
+)
 from evaluation.metrics import efficiency_summary, rca_evaluation_metrics
-from evaluation.pipeline_adapter import TriageAdapter, evaluate_fixture_with_adapter
+from evaluation.pipeline_adapter import TriageAdapter, build_evaluation_result, predict_cases
+from evaluation.rcaeval_loader import (
+    SplitValidationResult,
+    build_rcaeval_experiment_extra_params,
+    load_rcaeval_benchmark_dir,
+)
 from evaluation.schemas import (
+    GroundTruth,
     IncidentCase,
     IncidentPrediction,
     SplitName,
     save_evaluation_result,
 )
+from experiments.verify_run_artifacts import _read_manifest, _safe_artifact_path, _verify_hash_map
+from src.evaluation.prediction_artifacts import verify_prediction_bundle, write_json
 from src.log_intelligence import (
     ClusteringConfig,
     EmbeddingConfig,
@@ -71,6 +89,164 @@ SUPPORTED_CLUSTERING_BASELINES: dict[str, str] = {
     "single_cluster": "Assign all events to a single cluster (via src.log_intelligence.evaluate_events).",
     "shuffled_assignments": "Deterministic seed-controlled shuffled cluster baseline.",
 }
+
+# LLM adapters are deliberately kept out of SUPPORTED_RCA_BASELINES so the CLI and
+# ``--suite`` stay deterministic-only. They are reachable only when the caller
+# supplies already-constructed dependencies through ``llm_injection``.
+LLM_RCA_BASELINES: dict[str, str] = {
+    "B1_direct_llm": (
+        "Direct LLM service ranking; requires an injected LLMClient."
+    ),
+    "B2_semantic_only_llm": (
+        "Semantic-retrieval LLM ranking; requires an injected LLMClient and a "
+        "semantic encoder or retriever factory."
+    ),
+    "B3_evidence_grounded_llm": (
+        "Evidence-grounded LLM RCA; requires an injected LLMClient. The semantic "
+        "encoder and dependency edges are optional evidence inputs."
+    ),
+}
+
+
+class LLMAdapterConfigurationError(ValueError):
+    """Injected dependencies for an LLM adapter are missing or invalid.
+
+    Messages are assembled from static text, capability ids and exception type
+    names only, so a client or encoder implementation cannot copy credentials into
+    manifests, logs or artifacts. Exception class alone is never trusted when the
+    message is persisted: see ``_RUNNER_CONFIGURATION_MESSAGES``.
+    """
+
+
+def _missing_injection_message(target_name: str) -> str:
+    return (
+        f"{target_name} requires explicit dependency injection: pass "
+        "llm_injection=LLMAdapterInjection(llm_client=...) with an already-constructed "
+        "LLMClient. No provider client is created automatically."
+    )
+
+
+def _missing_client_message(target_name: str) -> str:
+    return (
+        f"{target_name} requires llm_injection.llm_client with a callable complete(); "
+        "no provider client is created automatically."
+    )
+
+
+_B2_MISSING_RETRIEVAL_MESSAGE = (
+    "B2_semantic_only_llm requires llm_injection.semantic_encoder or "
+    "llm_injection.retriever_factory: lexical-only retrieval is not the "
+    "semantic-only baseline, and no embedding model is downloaded automatically."
+)
+_INJECTION_CONFLICT_MESSAGE = "supply either adapter_override or llm_injection, not both"
+
+
+def _injection_target_mismatch_message() -> str:
+    return (
+        "llm_injection is only supported for LLM adapter targets: "
+        + ", ".join(sorted(LLM_RCA_BASELINES))
+    )
+
+
+def _runner_authored_configuration_messages() -> frozenset[str]:
+    """Every exact static message this runner writes for a configuration error.
+
+    The set is built from the same helpers the raise sites use, so a message can
+    only pass the allowlist when the runner itself authored it. An injected client
+    that raises ``LLMAdapterConfigurationError`` with its own text (or with one of
+    these harmless strings) is either withheld or reveals nothing new.
+    """
+    messages = {
+        _B2_MISSING_RETRIEVAL_MESSAGE,
+        _INJECTION_CONFLICT_MESSAGE,
+        _injection_target_mismatch_message(),
+    }
+    for target_name in LLM_RCA_BASELINES:
+        messages.add(_missing_injection_message(target_name))
+        messages.add(_missing_client_message(target_name))
+    return frozenset(messages)
+
+
+_RUNNER_CONFIGURATION_MESSAGES = _runner_authored_configuration_messages()
+
+
+@dataclass(frozen=True)
+class LLMAdapterInjection:
+    """Explicitly injected dependencies for Member 4 LLM adapters.
+
+    Instances are used only to construct an adapter. The objects they hold are
+    never serialized; only class/encoder names, scalar switches and static
+    ``dependency_edges`` are recorded in experiment metadata.
+    """
+
+    llm_client: Any
+    semantic_encoder: Any | None = None
+    retriever_factory: Callable[[tuple[Any, ...]], Any] | None = None
+    dependency_edges: tuple[tuple[str, str], ...] = ()
+    dependency_direction: Literal["providers", "consumers", "both"] = "providers"
+    max_dependency_hops: int = 1
+    lexical_weight: float = 1.0
+    semantic_weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.dependency_direction not in {"providers", "consumers", "both"}:
+            raise LLMAdapterConfigurationError(
+                "dependency_direction must be providers, consumers, or both"
+            )
+        if (
+            isinstance(self.max_dependency_hops, bool)
+            or not isinstance(self.max_dependency_hops, int)
+            or self.max_dependency_hops < 1
+        ):
+            raise LLMAdapterConfigurationError(
+                "max_dependency_hops must be a positive integer"
+            )
+        for name, value in (
+            ("lexical_weight", self.lexical_weight),
+            ("semantic_weight", self.semantic_weight),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) < 0.0
+            ):
+                raise LLMAdapterConfigurationError(
+                    f"{name} must be a finite non-negative number"
+                )
+        if self.semantic_encoder is not None and not (
+            callable(getattr(self.semantic_encoder, "encode", None))
+            or callable(self.semantic_encoder)
+        ):
+            raise LLMAdapterConfigurationError(
+                "semantic_encoder must expose encode(texts) or be callable"
+            )
+        if self.retriever_factory is not None and not callable(self.retriever_factory):
+            raise LLMAdapterConfigurationError("retriever_factory must be callable")
+
+        edges: list[tuple[str, str]] = []
+        for index, edge in enumerate(self.dependency_edges):
+            if (
+                not isinstance(edge, (tuple, list))
+                or len(edge) != 2
+                or not all(isinstance(item, str) and item.strip() == item and item for item in edge)
+            ):
+                raise LLMAdapterConfigurationError(
+                    f"dependency_edges[{index}] must be a (consumer, provider) pair of non-blank names"
+                )
+            consumer, provider = edge
+            if consumer == provider:
+                raise LLMAdapterConfigurationError(
+                    f"dependency_edges[{index}] cannot be a self-dependency"
+                )
+            if (consumer, provider) in edges:
+                raise LLMAdapterConfigurationError(
+                    f"dependency_edges[{index}] duplicates ({consumer!r}, {provider!r})"
+                )
+            edges.append((consumer, provider))
+        # Normalize to an immutable tuple so the injected configuration cannot be
+        # mutated after metadata has been recorded.
+        object.__setattr__(self, "dependency_edges", tuple(edges))
 
 
 @dataclass(frozen=True)
@@ -162,10 +338,22 @@ SUPPORTED_ABLATIONS: dict[str, AblationSpec] = {
 }
 
 PENDING_ABLATIONS: dict[str, str] = {
-    "llm_ablate_no_semantic": "Blocked on Member 3 src/llm/ and src/pipeline/incident_pipeline.py.",
-    "llm_ablate_no_temporal": "Blocked on Member 3 src/llm/ and src/pipeline/incident_pipeline.py.",
-    "llm_ablate_no_dependency": "Blocked on Member 3 src/llm/ and src/pipeline/incident_pipeline.py.",
-    "llm_ablate_no_verification": "Blocked on Member 3 src/evidence/verifier.py.",
+    "llm_ablate_no_semantic": (
+        "Pending Member 4 LLM ablation adapter (uses src/llm/hypothesis_generation.py, "
+        "src/retrieval/event_retriever.py, and src/pipeline/incident_runner.py)."
+    ),
+    "llm_ablate_no_temporal": (
+        "Pending Member 4 LLM ablation adapter (uses src/llm/hypothesis_generation.py "
+        "and src/pipeline/incident_runner.py)."
+    ),
+    "llm_ablate_no_dependency": (
+        "Pending Member 4 LLM ablation adapter (uses src/retrieval/dependency_expansion.py "
+        "and src/pipeline/incident_runner.py)."
+    ),
+    "llm_ablate_no_verification": (
+        "Pending Member 4 LLM ablation adapter (uses src/verification/evidence_verifier.py, "
+        "src/rca/ranking.py, and src/pipeline/incident_runner.py)."
+    ),
 }
 
 
@@ -182,6 +370,7 @@ class ExperimentConfig(BaseModel):
     seed: int = 0
     ks: list[int] = Field(default_factory=lambda: [1, 3])
     labels_path: str | None = None
+    held_out_labels_path: str | None = None
     extra_params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -255,11 +444,213 @@ def generate_experiment_id(prefix: str) -> str:
     return f"{safe_prefix}_{stamp}_{suffix}"
 
 
+IDENTIFIER_LABEL_MAX_LEN = 64
+_ENCODER_LABEL_EXTRA_CHARS = frozenset("._-")
+_ENCODER_LABEL_UNSAFE_MARKERS = (
+    "://",
+    "@",
+    "api_key",
+    "apikey",
+    "api-key",
+    "authorization",
+    "bearer",
+    "secret",
+    "password",
+    "passwd",
+    "token",
+    "sk-",
+    "hf_",
+)
+
+
+def _safe_getattr(obj: Any, attribute: str) -> Any:
+    """Read an attribute without letting a hostile property raise into artifacts."""
+    try:
+        return getattr(obj, attribute, None)
+    except Exception:
+        return None
+
+
+def _bounded_identifier_label(value: Any, *, max_len: int = IDENTIFIER_LABEL_MAX_LEN) -> str | None:
+    """Return a bounded allowlisted identifier, or ``None`` when the value is unsafe.
+
+    Only a short ASCII ``[A-Za-z0-9._-]`` token that starts with an alphanumeric
+    character is kept. Whitespace, paths, URL fragments, ``user:pass@host``
+    credentials, query strings and secret-looking markers are dropped instead of
+    truncated, because a truncated secret is still a secret.
+    """
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or len(candidate) > max_len:
+        return None
+    if not (candidate[0].isascii() and candidate[0].isalnum()):
+        return None
+    if not all(ch.isascii() and (ch.isalnum() or ch in _ENCODER_LABEL_EXTRA_CHARS) for ch in candidate):
+        return None
+    lowered = candidate.lower()
+    if any(marker in lowered for marker in _ENCODER_LABEL_UNSAFE_MARKERS):
+        return None
+    return candidate
+
+
+def _encoder_label(encoder: Any | None) -> str | None:
+    """Return a bounded, allowlisted identifier for an injected encoder, if any."""
+    if encoder is None:
+        return None
+    for attribute in ("model_name", "name", "__name__"):
+        value = _safe_getattr(encoder, attribute)
+        if isinstance(value, str) and value.strip():
+            # One declared label only: if it is unsafe, omit it rather than fall
+            # through to another provider-supplied string.
+            return _bounded_identifier_label(value)
+    try:
+        class_name = type(encoder).__name__
+    except Exception:
+        return None
+    return _bounded_identifier_label(class_name)
+
+
+def _safe_injection_metadata(injection: LLMAdapterInjection) -> dict[str, Any]:
+    """Describe injected dependencies without persisting the objects themselves."""
+    return {
+        "llm_client_class": type(injection.llm_client).__name__,
+        "semantic_retrieval_configured": injection.semantic_encoder is not None,
+        "semantic_encoder_name": _encoder_label(injection.semantic_encoder),
+        "retriever_factory_configured": injection.retriever_factory is not None,
+        "dependency_edges_supplied": bool(injection.dependency_edges),
+        "dependency_edges": [list(edge) for edge in injection.dependency_edges],
+        "dependency_direction": injection.dependency_direction,
+        "max_dependency_hops": injection.max_dependency_hops,
+        "lexical_weight": injection.lexical_weight,
+        "semantic_weight": injection.semantic_weight,
+        # The runner never constructs a provider client or downloads a model.
+        "runner_created_provider": False,
+        "runner_downloaded_model": False,
+    }
+
+
+# Both keys hold provider- or model-supplied strings: the encoder label from the
+# retrieval component and the model label echoed by the provider completion.
+_PROVIDER_LABEL_KEYS = frozenset({"semantic_encoder_name", "model"})
+
+
+def _scrub_provider_identifiers(payload: Any) -> Any:
+    """Replace unsafe provider-supplied labels inside adapter payloads.
+
+    LLM adapters record the encoder label in ``raw_output["retrieval"]`` and the
+    provider's own model label in ``raw_output["model"]``. Both are provider
+    strings, so both are re-validated against the same conservative allowlist at the
+    artifact boundary before ``predictions.jsonl`` and ``evaluation.json`` are
+    written. Adapter source and schemas are unchanged; an unsafe value is set to
+    ``None``, never truncated.
+    """
+    if isinstance(payload, dict):
+        scrubbed: dict[Any, Any] = {}
+        for key, value in payload.items():
+            if key in _PROVIDER_LABEL_KEYS and isinstance(value, str):
+                scrubbed[key] = _bounded_identifier_label(value)
+            else:
+                scrubbed[key] = _scrub_provider_identifiers(value)
+        return scrubbed
+    if isinstance(payload, list):
+        return [_scrub_provider_identifiers(item) for item in payload]
+    return payload
+
+
+_LLM_RUN_FAILURE_MESSAGE = "LLM experiment run failed ({error_type}); error details are withheld."
+
+
+def _safe_run_error_info(exc: Exception, *, redact: bool) -> dict[str, Any]:
+    """Build the persisted error record; LLM adapter runs never keep exception text.
+
+    ``isinstance(exc, LLMAdapterConfigurationError)`` is not proof that this runner
+    wrote the message: an injected client can raise that same class with any text.
+    For an LLM run the message survives only when it matches, exactly, one of the
+    runner's own static configuration messages (``_RUNNER_CONFIGURATION_MESSAGES``),
+    so actionable setup errors stay readable and everything else is replaced by the
+    generic message. Deterministic runs are unchanged.
+    """
+    error_type = type(exc).__name__
+    if not redact:
+        return {"type": error_type, "message": str(exc)}
+    try:
+        raw_message = str(exc)
+    except Exception:
+        raw_message = ""
+    if (
+        isinstance(exc, LLMAdapterConfigurationError)
+        and raw_message in _RUNNER_CONFIGURATION_MESSAGES
+    ):
+        return {"type": error_type, "message": raw_message}
+    return {
+        "type": error_type,
+        "message": _LLM_RUN_FAILURE_MESSAGE.format(error_type=error_type),
+    }
+
+
+def _build_llm_adapter(
+    target_name: str,
+    injection: LLMAdapterInjection | None,
+) -> TriageAdapter:
+    """Construct an LLM adapter strictly from explicitly injected dependencies."""
+    if injection is None:
+        raise LLMAdapterConfigurationError(_missing_injection_message(target_name))
+    client = injection.llm_client
+    if not callable(getattr(client, "complete", None)):
+        raise LLMAdapterConfigurationError(_missing_client_message(target_name))
+    if target_name == "B2_semantic_only_llm" and (
+        injection.semantic_encoder is None and injection.retriever_factory is None
+    ):
+        raise LLMAdapterConfigurationError(_B2_MISSING_RETRIEVAL_MESSAGE)
+
+    try:
+        if target_name == "B1_direct_llm":
+            from evaluation.b1_direct_llm import DirectLLMBaseline
+
+            return DirectLLMBaseline(client)
+        if target_name == "B2_semantic_only_llm":
+            from evaluation.b2_semantic_only_llm import SemanticOnlyLLMBaseline
+
+            return SemanticOnlyLLMBaseline(
+                client,
+                semantic_encoder=injection.semantic_encoder,
+                retriever_factory=injection.retriever_factory,
+            )
+        if target_name == "B3_evidence_grounded_llm":
+            from evaluation.b3_evidence_grounded_llm import EvidenceGroundedLLMBaseline
+
+            return EvidenceGroundedLLMBaseline(
+                client,
+                dependency_edges=injection.dependency_edges,
+                semantic_encoder=injection.semantic_encoder,
+                dependency_direction=injection.dependency_direction,
+                max_dependency_hops=injection.max_dependency_hops,
+                lexical_weight=injection.lexical_weight,
+                semantic_weight=injection.semantic_weight,
+            )
+    except (NotImplementedError, MemoryError):
+        raise
+    except LLMAdapterConfigurationError:
+        raise
+    except Exception as exc:
+        # Type name only: an injected implementation's message may contain secrets.
+        raise LLMAdapterConfigurationError(
+            f"{target_name} could not be constructed from the injected dependencies "
+            f"({type(exc).__name__})."
+        ) from exc
+
+    raise LLMAdapterConfigurationError(f"unsupported LLM adapter: {target_name!r}")
+
+
 def _build_rca_adapter(
     target_name: str,
     *,
-    train_cases: list[IncidentCase] | None = None,
+    train_cases: list[GroundTruth | IncidentCase] | None = None,
+    injection: LLMAdapterInjection | None = None,
 ) -> TriageAdapter:
+    if target_name in LLM_RCA_BASELINES:
+        return _build_llm_adapter(target_name, injection)
     if target_name in PENDING_RCA_BASELINES:
         build_pending_rca_baseline(target_name)
     if target_name == "majority_service":
@@ -345,12 +736,23 @@ def run_rca_experiment(
     out_root: str | Path = Path("artifacts") / "experiments",
     experiment_id: str | None = None,
     adapter_override: TriageAdapter | None = None,
+    llm_injection: LLMAdapterInjection | None = None,
 ) -> tuple[Path, dict[str, Any]]:
-    """Execute one RCA baseline or RCA heuristic ablation in an isolated directory."""
+    """Execute one RCA baseline or RCA heuristic ablation in an isolated directory.
+
+    ``llm_injection`` is required for the LLM adapter targets in
+    ``LLM_RCA_BASELINES`` and is rejected for every other target. Injected objects
+    never reach artifacts; only class names, scalar switches and static dependency
+    edges are recorded.
+    """
     if config.target_name in PENDING_RCA_BASELINES:
         build_pending_rca_baseline(config.target_name)
     if config.target_name in PENDING_ABLATIONS:
         raise NotImplementedError(f"{config.target_name} is blocked: {PENDING_ABLATIONS[config.target_name]}")
+
+    # LLM adapter runs never persist provider exception text or arbitrary encoder
+    # strings: a provider error can echo request URLs, headers or credentials.
+    redacts_error_text = config.target_name in LLM_RCA_BASELINES or llm_injection is not None
 
     repo_root = Path(__file__).resolve().parents[1]
     exp_id = experiment_id or generate_experiment_id(f"{config.run_kind}_{config.target_name}")
@@ -374,6 +776,7 @@ def run_rca_experiment(
         "dataset_path": str(config.dataset_path),
         "dataset_sha256": _sha256_file(dataset_file) if dataset_file.is_file() else None,
     }
+    prediction_manifest_sha256: str | None = None
     baseline_meta: dict[str, Any] = {"name": config.target_name, "run_kind": config.run_kind}
     if config.target_name in SUPPORTED_ABLATIONS:
         spec = SUPPORTED_ABLATIONS[config.target_name]
@@ -385,73 +788,161 @@ def run_rca_experiment(
         }
 
     try:
-        fixture, audit = load_rca_fixture(dataset_file, split=config.split)
+        if llm_injection is not None and adapter_override is not None:
+            raise LLMAdapterConfigurationError(_INJECTION_CONFLICT_MESSAGE)
+        if llm_injection is not None and config.target_name not in LLM_RCA_BASELINES:
+            raise LLMAdapterConfigurationError(_injection_target_mismatch_message())
+
+        held_out_path = Path(config.held_out_labels_path) if config.held_out_labels_path is not None else None
+        if held_out_path is not None and held_out_path.resolve() == dataset_file:
+            raise ValueError("held-out labels must be stored separately from comparison inputs")
+        require_train = adapter_override is None and config.target_name == "majority_service"
+        inputs = load_comparison_inputs(
+            dataset_file,
+            require_train=require_train,
+            eval_split=config.split,
+            separate_labels=held_out_path is not None,
+        )
+        dataset = inputs.dataset
+        train_case_ids = [c.case_id for c in inputs.train_truths]
+        eval_case_ids = [c.case_id for c in inputs.eval_cases]
+
         dataset_meta.update(
             {
-                "dataset_name": fixture.dataset_name,
-                "dataset_version": fixture.dataset_version,
-                "is_synthetic": fixture.is_synthetic,
-                "n_cases": audit.n_cases,
-                "split_counts": audit.split_counts,
-                "root_cause_service_counts": audit.root_cause_service_counts,
-                "dataset_sha256": audit.dataset_sha256,
+                "dataset_name": dataset.dataset_name,
+                "dataset_version": dataset.dataset_version,
+                "is_synthetic": dataset.is_synthetic,
+                "n_cases": dataset.n_cases,
+                "n_total_dataset_cases": sum(inputs.split_counts.values()),
+                "split_counts": inputs.split_counts,
+                "eval_split_counts": dict(sorted(Counter(c.split for c in inputs.eval_cases).items())),
+                "train_split": "train" if inputs.train_truths else None,
+                "eval_split": inputs.eval_split,
+                "train_case_ids": train_case_ids,
+                "eval_case_ids": eval_case_ids,
+                "split_methodology": config.extra_params.get("split_methodology"),
+                "dataset_sha256": dataset.dataset_sha256,
+                "dataset_bundle_sha256": config.extra_params.get("dataset_bundle_sha256"),
             }
         )
         log_lines.append(
-            f"Loaded dataset={fixture.dataset_name} v={fixture.dataset_version} "
-            f"is_synthetic={fixture.is_synthetic} n_cases={audit.n_cases}"
+            f"Loaded dataset={dataset.dataset_name} v={dataset.dataset_version} "
+            f"is_synthetic={dataset.is_synthetic} train_cases={len(train_case_ids)} "
+            f"eval_cases={len(eval_case_ids)} eval_split={inputs.eval_split}"
         )
 
         adapter = adapter_override or _build_rca_adapter(
             config.target_name,
-            train_cases=list(fixture.cases),
+            train_cases=inputs.train_truths,
+            injection=llm_injection,
         )
-        baseline_meta["model_config_snapshot"] = adapter.config_snapshot().model_dump(mode="json")
+        snapshot = adapter.config_snapshot()
+        baseline_meta["model_config_snapshot"] = snapshot.model_dump(mode="json")
+        if config.target_name in LLM_RCA_BASELINES:
+            baseline_meta.update(
+                {
+                    "requested_adapter_id": config.target_name,
+                    "actual_adapter_id": snapshot.method_name,
+                    "adapter_class": (
+                        f"{type(adapter).__module__}.{type(adapter).__qualname__}"
+                    ),
+                    "prompt_version": snapshot.prompt_version,
+                    "injection": (
+                        _safe_injection_metadata(llm_injection)
+                        if llm_injection is not None
+                        else None
+                    ),
+                }
+            )
 
-        result = evaluate_fixture_with_adapter(
-            fixture,
+        predictions = predict_cases(
+            (case.to_input() for case in inputs.eval_cases),
             adapter,
-            run_id=exp_id,
-            dataset_sha256=audit.dataset_sha256,
+            redact_error_messages=redacts_error_text,
+        )
+        if redacts_error_text:
+            predictions = [
+                prediction.model_copy(
+                    update={"raw_output": _scrub_provider_identifiers(prediction.raw_output)}
+                ) if prediction.raw_output is not None else prediction
+                for prediction in predictions
+            ]
+        frozen_path = out_dir / "predictions.json"
+        records = [prediction.model_dump(mode="json") for prediction in predictions]
+        write_json(frozen_path, {
+            "schema_version": 1,
+            "prediction_mode": "ground_truth_blind",
+            "experiment": {"experiment_id": exp_id, **dataset.model_dump(mode="json")},
+            "cases": records,
+        })
+        jsonl_path = out_dir / "predictions.jsonl"
+        jsonl_path.write_text(
+            "".join(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n" for record in records),
+            encoding="utf-8",
+        )
+        write_json(out_dir / "prediction_manifest.json", {
+            "schema_version": 1,
+            "experiment_id": exp_id,
+            "prediction_file": frozen_path.name,
+            "artifact_sha256": {path.name: _sha256_file(path) for path in (frozen_path, jsonl_path)},
+        })
+        verified, _, prediction_manifest_sha256 = verify_prediction_bundle(frozen_path)
+        predictions = [IncidentPrediction.model_validate(record) for record in verified["cases"]]
+        if [prediction.case_id for prediction in predictions] != eval_case_ids:
+            raise ValueError("frozen predictions do not match the evaluation case IDs in order")
+
+        eval_truths, labels_sha256 = load_comparison_truths(
+            dataset_file, inputs, held_out_labels_path=held_out_path
+        )
+        dataset_meta["held_out_labels_sha256"] = labels_sha256
+        dataset_meta["root_cause_service_counts"] = dict(
+            sorted(Counter(truth.root_cause_service for truth in eval_truths).items())
         )
         rca_metrics = rca_evaluation_metrics(
-            result.predictions,
-            fixture.cases,
+            predictions,
+            eval_truths,
             ks=tuple(config.ks),
         )
-        eff_metrics = efficiency_summary(result.predictions)
+        eff_metrics = efficiency_summary(predictions)
 
         if rca_metrics["n_failed"] == rca_metrics["n_incidents"] and rca_metrics["n_incidents"] > 0:
             status = "failed"
-        elif rca_metrics["n_failed"] > 0:
+        elif rca_metrics["n_failed"] > 0 or rca_metrics.get("n_scoring_failed", 0) > 0:
             status = "partial_failure"
 
-        # Save raw predictions separately as JSONL
-        pred_lines = [
-            json.dumps(p.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
-            for p in result.predictions
-        ]
-        (out_dir / "predictions.jsonl").write_text(
-            ("\n".join(pred_lines) + "\n") if pred_lines else "",
-            encoding="utf-8",
+        evaluation_metrics = rca_metrics
+        if "3" not in rca_metrics["top_k_accuracy"]:
+            evaluation_metrics = rca_evaluation_metrics(predictions, eval_truths)
+        result = build_evaluation_result(
+            predictions, dataset, snapshot, evaluation_metrics, run_id=exp_id
         )
         save_evaluation_result(result, out_dir / "evaluation.json")
 
+        case_statuses = [
+            {
+                "case_id": p.case_id,
+                "status": p.status,
+                "error_type": p.error_type,
+            }
+            for p in predictions
+        ]
         eval_summary = {
             "status": status,
-            "is_synthetic": fixture.is_synthetic,
+            "is_synthetic": dataset.is_synthetic,
             "rca_metrics": rca_metrics,
             "efficiency_metrics": eff_metrics,
+            "case_statuses": case_statuses,
         }
         (out_dir / "summary.json").write_text(_canonical_json(eval_summary), encoding="utf-8")
         log_lines.append(
             f"Completed evaluation status={status} top1={rca_metrics['top_1_accuracy']} "
-            f"mrr={rca_metrics['mean_reciprocal_rank']} failed={rca_metrics['n_failed']}"
+            f"mrr={rca_metrics['mean_reciprocal_rank']} succeeded={rca_metrics['n_succeeded']} "
+            f"failed={rca_metrics['n_failed']} scoring_failed={rca_metrics.get('n_scoring_failed', 0)}"
         )
     except Exception as exc:
         status = "failed"
-        error_info = {"type": type(exc).__name__, "message": str(exc)}
-        log_lines.append(f"ERROR: {type(exc).__name__}: {exc}")
+        error_info = _safe_run_error_info(exc, redact=redacts_error_text)
+        log_lines.append(f"ERROR: {error_info['type']}: {error_info['message']}")
         (out_dir / "summary.json").write_text(
             _canonical_json({"status": "failed", "error": error_info}),
             encoding="utf-8",
@@ -477,10 +968,113 @@ def run_rca_experiment(
             "dataset_sha256": dataset_meta.get("dataset_sha256"),
         },
         "evaluation_summary": eval_summary,
+        "prediction_manifest_sha256": prediction_manifest_sha256,
         "error": error_info,
     }
     manifest = _finalize_artifacts(out_dir, manifest_payload, log_lines)
     return out_dir, manifest
+
+
+def build_rcaeval_experiment_config(
+    *,
+    experiment_name: str,
+    target_name: str,
+    dataset_path: str | Path,
+    audit: LabelAuditReport,
+    split_validation: SplitValidationResult,
+    run_kind: Literal["baseline", "ablation"] = "baseline",
+    split: SplitName | None = "test",
+    seed: int = 42,
+    ks: Sequence[int] = (1, 3),
+    extra_params: Mapping[str, Any] | None = None,
+) -> ExperimentConfig:
+    """Build an ExperimentConfig with RCAEval split_methodology and bundle checksum propagated."""
+    merged_extra = build_rcaeval_experiment_extra_params(
+        audit,
+        split_validation,
+        extra_params=extra_params,
+    )
+    return ExperimentConfig(
+        experiment_name=experiment_name,
+        run_kind=run_kind,
+        target_name=target_name,
+        dataset_path=str(dataset_path),
+        split=split,
+        seed=seed,
+        ks=list(ks),
+        extra_params=merged_extra,
+    )
+
+
+def run_rcaeval_benchmark_experiment(
+    dataset_dir: str | Path,
+    *,
+    target_name: str,
+    experiment_name: str | None = None,
+    run_kind: Literal["baseline", "ablation"] = "baseline",
+    split: SplitName | None = "test",
+    seed: int = 42,
+    use_official_splits: bool = True,
+    ks: Sequence[int] = (1, 3),
+    extra_params: Mapping[str, Any] | None = None,
+    fixture_out_path: str | Path | None = None,
+    out_root: str | Path = Path("artifacts") / "experiments",
+    experiment_id: str | None = None,
+    adapter_override: TriageAdapter | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Load an RCAEval bundle, propagate its bundle checksum and split metadata, and run."""
+    fixture, audit, split_res = load_rcaeval_benchmark_dir(
+        dataset_dir,
+        seed=seed,
+        use_official_splits=use_official_splits,
+    )
+    exp_name = experiment_name or f"rcaeval_{target_name}"
+    serialized = _canonical_json(fixture.model_dump(mode="json"))
+
+    if fixture_out_path is not None:
+        fixture_file = Path(fixture_out_path).resolve()
+        fixture_file.parent.mkdir(parents=True, exist_ok=True)
+        fixture_file.write_text(serialized, encoding="utf-8")
+        cfg = build_rcaeval_experiment_config(
+            experiment_name=exp_name,
+            run_kind=run_kind,
+            target_name=target_name,
+            dataset_path=fixture_file,
+            audit=audit,
+            split_validation=split_res,
+            split=split,
+            seed=seed,
+            ks=ks,
+            extra_params=extra_params,
+        )
+        return run_rca_experiment(
+            cfg,
+            out_root=out_root,
+            experiment_id=experiment_id,
+            adapter_override=adapter_override,
+        )
+
+    with TemporaryDirectory() as tmp_dir:
+        fixture_file = Path(tmp_dir) / "rcaeval_fixture.json"
+        fixture_file.write_text(serialized, encoding="utf-8")
+        cfg = build_rcaeval_experiment_config(
+            experiment_name=exp_name,
+            run_kind=run_kind,
+            target_name=target_name,
+            dataset_path=fixture_file,
+            audit=audit,
+            split_validation=split_res,
+            split=split,
+            seed=seed,
+            ks=ks,
+            extra_params=extra_params,
+        )
+        return run_rca_experiment(
+            cfg,
+            out_root=out_root,
+            experiment_id=experiment_id,
+            adapter_override=adapter_override,
+        )
 
 
 def run_pipeline_ablation(
@@ -595,13 +1189,55 @@ def run_pipeline_ablation(
     return out_dir, manifest
 
 
+def _pipeline_inventory_errors(root: Path, outer_checksums: Mapping[str, str]) -> list[str]:
+    """Reconcile the verified nested manifest with the outer pipeline inventory."""
+    pipeline_root = root / "pipeline_outputs"
+    try:
+        manifest_path = _safe_artifact_path(pipeline_root, "run_manifest.json")
+        nested_checksums = _read_manifest(manifest_path).get("artifacts")
+    except (OSError, ValueError) as exc:
+        return [f"invalid pipeline run manifest: {exc}"]
+    if not isinstance(nested_checksums, dict) or not nested_checksums:
+        return ["pipeline run manifest requires a nonempty artifacts map"]
+
+    expected: dict[str, str] = {}
+    errors: list[str] = []
+    for name, digest in sorted(nested_checksums.items()):
+        try:
+            _safe_artifact_path(pipeline_root, name)
+        except ValueError:
+            errors.append(f"unsafe pipeline run manifest artifact path: {name!r}")
+            continue
+        relative = PurePosixPath(name.replace("\\", "/")).as_posix()
+        outer_name = f"pipeline_outputs/{relative}"
+        if relative == "run_manifest.json" or outer_name in expected:
+            errors.append(f"invalid pipeline run manifest artifact entry: {name!r}")
+            continue
+        expected[outer_name] = digest
+
+    declared = {
+        name: digest for name, digest in outer_checksums.items()
+        if name.startswith("pipeline_outputs/") and name != "pipeline_outputs/run_manifest.json"
+    }
+    for name in sorted(expected.keys() - declared.keys()):
+        errors.append(f"pipeline artifact missing from outer manifest: {name}")
+    for name in sorted(declared.keys() - expected.keys()):
+        errors.append(f"outer pipeline artifact missing from nested manifest: {name}")
+    for name in sorted(expected.keys() & declared.keys()):
+        if expected[name] != declared[name]:
+            errors.append(f"pipeline artifact digest differs between manifests: {name}")
+    return errors
+
+
 def verify_experiment_dir(experiment_dir: str | Path) -> dict[str, Any]:
-    """Verify manifest.json, checksums.json, and all SHA-256 hashes in an experiment dir."""
+    """Verify artifact coverage, manifest consistency and SHA-256 hashes."""
     root = Path(experiment_dir).resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"experiment directory does not exist: {root}")
     manifest_path = root / "manifest.json"
     checksums_path = root / "checksums.json"
+    if any(not path.resolve().is_relative_to(root) for path in (manifest_path, checksums_path)):
+        raise ValueError("manifest.json or checksums.json resolves outside the experiment directory")
     if not manifest_path.is_file():
         raise FileNotFoundError(f"manifest.json missing in {root}")
     if not checksums_path.is_file():
@@ -616,26 +1252,69 @@ def verify_experiment_dir(experiment_dir: str | Path) -> dict[str, Any]:
     if not isinstance(manifest_checksums, dict):
         raise ValueError("manifest.json missing 'checksums' object")
 
-    checks: list[dict[str, Any]] = []
-    for rel_name, expected in sorted(manifest_checksums.items()):
-        candidate = (root / rel_name).resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError:
-            checks.append({"artifact": rel_name, "status": "unsafe_path"})
-            continue
-        if not candidate.is_file():
-            checks.append({"artifact": rel_name, "status": "missing"})
-            continue
-        actual = _sha256_file(candidate)
-        checks.append({
-            "artifact": rel_name,
-            "status": "ok" if actual == expected else "hash_mismatch",
-            "expected_sha256": expected,
-            "actual_sha256": actual,
-        })
+    errors: list[str] = []
+    if manifest.get("manifest_schema_version") != MANIFEST_SCHEMA_VERSION:
+        errors.append("unsupported manifest schema version")
+    run_kind = manifest.get("run_kind")
+    status = manifest.get("status")
+    required = {"checksums.json", "environment.json", "summary.json", "run.log"}
+    frozen_digest = manifest.get("prediction_manifest_sha256")
+    if frozen_digest is not None:
+        required.update({"prediction_manifest.json", "predictions.json", "predictions.jsonl"})
+    if run_kind == "robustness_and_performance":
+        required.update({"robustness_results.json", "performance_results.json", "scenario_manifest.json"})
+    elif run_kind in ("baseline", "ablation"):
+        required.add("config.json")
+        if status in ("completed", "partial_failure"):
+            method = manifest.get("baseline_or_ablation")
+            if isinstance(method, dict) and method.get("family") == "pipeline_clustering":
+                required.update({"pipeline_outputs/clusters.json", "pipeline_outputs/run_manifest.json"})
+            else:
+                required.update({"evaluation.json", "predictions.jsonl"})
+    else:
+        errors.append("unsupported experiment run kind")
+    if status not in ("completed", "partial_failure", "failed"):
+        errors.append("invalid experiment status")
+    unlisted = required.difference(manifest_checksums)
+    if unlisted:
+        errors.append("required artifacts missing from manifest: " + ", ".join(sorted(unlisted)))
+    if {"manifest.json", "checksums.json"}.intersection(checksums):
+        errors.append("checksums.json must only list payload artifacts")
+    if checksums != {name: digest for name, digest in manifest_checksums.items() if name != "checksums.json"}:
+        errors.append("checksums.json differs from the manifest's payload checksum map")
+    artifacts = manifest.get("output_artifacts")
+    if (
+        not isinstance(artifacts, list)
+        or any(not isinstance(name, str) for name in artifacts)
+        or sorted(artifacts) != sorted(manifest_checksums)
+    ):
+        errors.append("manifest output_artifacts differs from its checksum map")
 
+    checks = _verify_hash_map(root, manifest_checksums, "manifest.json")
     failures = [c for c in checks if c["status"] != "ok"]
+    if any(c["artifact"] == "pipeline_outputs/run_manifest.json" and c["status"] == "ok" for c in checks):
+        errors.extend(_pipeline_inventory_errors(root, manifest_checksums))
+    if any(c["artifact"] == "prediction_manifest.json" and c["status"] == "ok" for c in checks):
+        try:
+            prediction_path = _safe_artifact_path(root, "predictions.json")
+            if prediction_path.parent != root:
+                raise ValueError("frozen predictions must be beside their manifest")
+            _, prediction_manifest, digest = verify_prediction_bundle(prediction_path)
+            if frozen_digest is not None and digest != frozen_digest:
+                errors.append("frozen prediction manifest digest differs from experiment provenance")
+            if any(manifest_checksums.get(name) != expected
+                   for name, expected in prediction_manifest["artifact_sha256"].items()):
+                errors.append("frozen prediction checksum map differs from the experiment")
+        except (OSError, ValueError) as exc:
+            errors.append(f"cannot verify frozen prediction bundle: {exc}")
+    if any(c["artifact"] == "summary.json" and c["status"] == "ok" for c in checks):
+        try:
+            summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            errors.append("summary.json is not valid JSON")
+        else:
+            if not isinstance(summary, dict) or summary.get("status") != status:
+                errors.append("summary.json status differs from the manifest")
     return {
         "experiment_id": manifest.get("experiment_id"),
         "status": manifest.get("status"),
@@ -643,7 +1322,8 @@ def verify_experiment_dir(experiment_dir: str | Path) -> dict[str, Any]:
         "n_hashes_checked": len(checks),
         "n_hashes_ok": len(checks) - len(failures),
         "n_hash_failures": len(failures),
-        "ok": not failures,
+        "ok": not failures and not errors,
+        "errors": errors,
         "checks": checks,
     }
 
@@ -674,6 +1354,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ablation", help="Run a single controlled ablation.")
     parser.add_argument("--ablation-suite", choices=["rca", "pipeline"], help="Run all ablations in a family.")
     parser.add_argument("--dataset", type=Path, help="Path to RCA fixture JSON or raw log file.")
+    parser.add_argument("--held-out-labels", help="Separate JSON array of RCA held-out labels.")
     parser.add_argument("--split", choices=["train", "dev", "test", "smoke"], default=None)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out-root", type=Path, default=Path("artifacts") / "experiments")
@@ -691,6 +1372,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "rca_baselines": SUPPORTED_RCA_BASELINES,
             "clustering_baselines": SUPPORTED_CLUSTERING_BASELINES,
+            "llm_baselines": {
+                k: {"description": v, "requires_dependency_injection": True}
+                for k, v in LLM_RCA_BASELINES.items()
+            },
             "blocked_llm_baselines": {k: v.required_modules for k, v in PENDING_RCA_BASELINES.items()},
         }, indent=2))
         return 0
@@ -742,6 +1427,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_kind="baseline",
                 target_name=args.baseline,
                 dataset_path=str(args.dataset),
+                held_out_labels_path=args.held_out_labels,
                 split=args.split,
                 seed=args.seed,
             )
@@ -753,6 +1439,7 @@ def main(argv: list[str] | None = None) -> int:
                     run_kind="baseline",
                     target_name=name,
                     dataset_path=str(args.dataset),
+                    held_out_labels_path=args.held_out_labels,
                     split=args.split,
                     seed=args.seed,
                 )
@@ -768,6 +1455,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_kind="ablation",
                 target_name=args.ablation,
                 dataset_path=str(args.dataset),
+                held_out_labels_path=args.held_out_labels,
                 split=args.split,
                 seed=args.seed,
             )
@@ -785,6 +1473,7 @@ def main(argv: list[str] | None = None) -> int:
                     run_kind="ablation",
                     target_name=name,
                     dataset_path=str(args.dataset),
+                    held_out_labels_path=args.held_out_labels,
                     split=args.split,
                     seed=args.seed,
                 )

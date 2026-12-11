@@ -1,34 +1,44 @@
-"""Thin evaluation adapters decoupling evaluation from unfinished pipeline modules.
+"""Thin evaluation adapters decoupling evaluation from pipeline internals.
 
 Currently implemented in core repo:
 - ``src.log_intelligence``: raw-line ingestion, parsing, template extraction, clustering.
-
-Not yet implemented in core repo (blocked on teammates):
-- ``src.llm`` (LLM hypothesis generation)
-- ``src.evidence.verifier`` (evidence verification)
-- ``src.ranking.rca_ranker`` (RCA ranking)
-- ``src.pipeline.incident_pipeline`` (end-to-end incident triage entry point)
+- ``src.pipeline.incident_runner``: end-to-end incident triage (``run_incident_pipeline``).
+- ``src.evaluation.blind_predictions``: ground-truth-blind prediction runner.
 
 ``MockTriageAdapter`` provides a deterministic offline adapter for Phase 1
 contract verification. Do NOT report mock adapter outputs as real system results.
 """
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Any, Iterable, Protocol
 
-from evaluation.metrics import latency_summary_ms, ranked_root_cause_metrics
+from pydantic import ValidationError
+
+from evaluation.metrics import latency_summary_ms, rca_evaluation_metrics
 from evaluation.schemas import (
     DatasetMetadata,
     EvaluationResult,
     EvaluationSummary,
-    IncidentCase,
+    IncidentInput,
     IncidentPrediction,
     ModelConfigSnapshot,
+    PredictionStatus,
     RCADatasetFixture,
 )
 from src.log_intelligence import IngestConfig, ingest_lines
+
+
+def ensure_incident_input(case: Any) -> IncidentInput:
+    """Enforce at runtime that predictors only receive label-free IncidentInput."""
+    if not isinstance(case, IncidentInput):
+        raise TypeError(
+            f"Predictors must accept IncidentInput only, got {type(case).__name__}. "
+            "Ground-truth fields must never be passed to run_case()."
+        )
+    return case
 
 
 class TriageAdapter(Protocol):
@@ -38,8 +48,8 @@ class TriageAdapter(Protocol):
         """Return model/method configuration metadata for manifest capture."""
         ...
 
-    def run_case(self, case: IncidentCase) -> IncidentPrediction:
-        """Execute triage on a single IncidentCase and return an IncidentPrediction."""
+    def run_case(self, case: IncidentInput) -> IncidentPrediction:
+        """Execute triage on a label-free IncidentInput and return an IncidentPrediction."""
         ...
 
 
@@ -65,7 +75,8 @@ class MockTriageAdapter:
             extra_params={"note": "Phase 1 contract verification mock; not an LLM or RCA baseline."},
         )
 
-    def run_case(self, case: IncidentCase) -> IncidentPrediction:
+    def run_case(self, case: IncidentInput) -> IncidentPrediction:
+        case = ensure_incident_input(case)
         t0 = time.perf_counter()
         ingest = ingest_lines(case.log_lines, source_name=case.case_id, config=IngestConfig())
         error_counts: dict[str, int] = {svc: 0 for svc in case.candidate_services}
@@ -93,62 +104,186 @@ class MockTriageAdapter:
         )
 
 
+def _sanitize_error_message(exc_or_msg: BaseException | str, *, max_len: int = 240) -> str:
+    """Return a single-line, bounded, stack-trace-free error message for artifacts."""
+    raw = str(exc_or_msg)
+    cleaned = " ".join(raw.split()).strip()
+    if not cleaned:
+        cleaned = type(exc_or_msg).__name__ if isinstance(exc_or_msg, BaseException) else "UnknownError"
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 3] + "..."
+    return cleaned
+
+
+def _classify_prediction_exception(exc: Exception) -> PredictionStatus:
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, (json.JSONDecodeError, ValidationError)):
+        return "invalid_output"
+    return "error"
+
+
+# Bounded, provider-free failure text for LLM adapter runs. Provider exception text
+# is never persisted for these runs: a provider error can echo request URLs, headers
+# or credentials. The prediction status and error class name still classify the
+# failure for metrics and dashboards.
+_LLM_ERROR_MESSAGES: dict[str, str] = {
+    "timeout": "LLM adapter call timed out; provider error details are withheld.",
+    "invalid_output": (
+        "LLM adapter returned invalid structured output; provider error details are withheld."
+    ),
+    "error": "LLM adapter call failed; provider error details are withheld.",
+}
+_DEFAULT_LLM_ERROR_MESSAGE = _LLM_ERROR_MESSAGES["error"]
+
+
+def _safe_llm_error_message(status: str | None) -> str:
+    """Return bounded, provider-free failure text for an LLM adapter prediction."""
+    return _LLM_ERROR_MESSAGES.get(status or "", _DEFAULT_LLM_ERROR_MESSAGE)
+
+
+def predict_cases(
+    cases: Iterable[IncidentInput],
+    adapter: TriageAdapter,
+    *,
+    redact_error_messages: bool = False,
+) -> list[IncidentPrediction]:
+    """Run label-free prediction with per-case isolation.
+
+    ``redact_error_messages=True`` is used for LLM adapter runs. Only the status and
+    the exception class name are kept; exception text is replaced with a fixed
+    failure-category message, because provider errors can echo secrets. Deterministic
+    runs keep the sanitized message for debugging, exactly as before.
+    """
+    predictions: list[IncidentPrediction] = []
+    for case in cases:
+        case = ensure_incident_input(case)
+        t0 = time.perf_counter()
+        try:
+            pred = adapter.run_case(case)
+        except (NotImplementedError, MemoryError):
+            raise
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            failure_status = _classify_prediction_exception(exc)
+            pred = IncidentPrediction(
+                case_id=case.case_id,
+                status=failure_status,
+                ranked_services=[],
+                cited_event_ids=[],
+                explanation=None,
+                latency_ms=round(elapsed_ms, 4),
+                error_type=type(exc).__name__,
+                error_message=(
+                    _safe_llm_error_message(failure_status)
+                    if redact_error_messages
+                    else _sanitize_error_message(exc)
+                ),
+            )
+        else:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if not isinstance(pred, IncidentPrediction):
+                pred = IncidentPrediction(
+                    case_id=case.case_id,
+                    status="invalid_output",
+                    ranked_services=[],
+                    cited_event_ids=[],
+                    explanation=None,
+                    latency_ms=round(elapsed_ms, 4),
+                    error_type="InvalidPredictionType",
+                    error_message=f"Adapter returned {type(pred).__name__} instead of IncidentPrediction.",
+                )
+            elif pred.case_id != case.case_id:
+                pred = IncidentPrediction(
+                    case_id=case.case_id,
+                    status="invalid_output",
+                    ranked_services=[],
+                    cited_event_ids=[],
+                    explanation=None,
+                    latency_ms=pred.latency_ms,
+                    error_type="CaseIdMismatch",
+                    error_message=(
+                        f"Adapter returned prediction for case_id={pred.case_id!r}, "
+                        f"expected {case.case_id!r}."
+                    ),
+                )
+            elif redact_error_messages and pred.error_message is not None:
+                # An adapter may copy provider text into its own prediction record.
+                pred = pred.model_copy(
+                    update={"error_message": _safe_llm_error_message(pred.status)}
+                )
+
+        predictions.append(pred)
+    return predictions
+
+
+def build_evaluation_result(
+    predictions: list[IncidentPrediction],
+    dataset: DatasetMetadata,
+    model_config: ModelConfigSnapshot,
+    rca_metrics: dict[str, Any],
+    *,
+    run_id: str,
+) -> EvaluationResult:
+    """Serialize the scores computed by the evaluator, shared by both entry points."""
+    summary = EvaluationSummary(
+        n_incidents=rca_metrics["n_incidents"],
+        n_succeeded=rca_metrics["n_succeeded"],
+        n_failed=rca_metrics["n_failed"],
+        n_scored=rca_metrics["n_scored"],
+        n_scoring_failed=rca_metrics["n_scoring_failed"],
+        prediction_success_rate=rca_metrics["prediction_success_rate"],
+        prediction_failure_rate=rca_metrics["prediction_failure_rate"],
+        structured_output_failure_rate=rca_metrics["invalid_prediction_rate"],
+        top_1_accuracy=rca_metrics["top_1_accuracy"],
+        top_3_accuracy=rca_metrics["top_k_accuracy"]["3"],
+        mean_reciprocal_rank=rca_metrics["mean_reciprocal_rank"],
+        latency_ms=latency_summary_ms([prediction.latency_ms for prediction in predictions]),
+    )
+
+    notes = []
+    if dataset.is_synthetic:
+        notes.append("SYNTHETIC FIXTURE ONLY: Do not report these metrics as real-world RCA evidence.")
+
+    return EvaluationResult(
+        run_id=run_id,
+        created_at_utc=datetime.now(timezone.utc).isoformat(),
+        n_repeats=1,
+        dataset=dataset,
+        model_config_snapshot=model_config,
+        summary=summary,
+        predictions=predictions,
+        notes=notes,
+    )
+
+
 def evaluate_fixture_with_adapter(
     fixture: RCADatasetFixture,
     adapter: TriageAdapter,
     *,
     run_id: str,
     dataset_sha256: str | None = None,
+    redact_error_messages: bool = False,
 ) -> EvaluationResult:
-    """Run an adapter over all cases in a validated fixture and build an EvaluationResult."""
-    predictions: list[IncidentPrediction] = []
-    ranked_preds: list[list[str]] = []
-    truths: list[str] = []
-    latencies: list[float] = []
-
-    for case in fixture.cases:
-        pred = adapter.run_case(case)
-        predictions.append(pred)
-        latencies.append(pred.latency_ms)
-        truths.append(case.root_cause_service)
-        ranked_preds.append(pred.ranked_services if pred.status == "ok" else [])
-
-    n_total = len(predictions)
-    n_failed = sum(1 for p in predictions if p.status != "ok")
-    n_succeeded = n_total - n_failed
-    rca_metrics = ranked_root_cause_metrics(ranked_preds, truths, ks=(1, 3)) if n_total else None
-
-    summary = EvaluationSummary(
-        n_incidents=n_total,
-        n_succeeded=n_succeeded,
-        n_failed=n_failed,
-        structured_output_failure_rate=(n_failed / n_total) if n_total else None,
-        top_1_accuracy=rca_metrics["top_1_accuracy"] if rca_metrics else None,
-        top_3_accuracy=rca_metrics["top_k_accuracy"]["3"] if rca_metrics else None,
-        mean_reciprocal_rank=rca_metrics["mean_reciprocal_rank"] if rca_metrics else None,
-        latency_ms=latency_summary_ms(latencies),
+    """Evaluate an already-loaded fixture in memory for tests and local callers."""
+    predictions = predict_cases(
+        (case.to_input() for case in fixture.cases), adapter,
+        redact_error_messages=redact_error_messages,
     )
-
-    notes = []
-    if fixture.is_synthetic:
-        notes.append("SYNTHETIC FIXTURE ONLY: Do not report these metrics as real-world RCA evidence.")
-
-    split = fixture.cases[0].split if len({c.split for c in fixture.cases}) == 1 else "smoke"
-    return EvaluationResult(
-        run_id=run_id,
-        created_at_utc=datetime.now(timezone.utc).isoformat(),
-        n_repeats=1,
-        dataset=DatasetMetadata(
+    metrics = rca_evaluation_metrics(predictions, [case.to_ground_truth() for case in fixture.cases])
+    split = fixture.cases[0].split if len({case.split for case in fixture.cases}) == 1 else "smoke"
+    return build_evaluation_result(
+        predictions,
+        DatasetMetadata(
             dataset_name=fixture.dataset_name,
             dataset_version=fixture.dataset_version,
             source=fixture.source,
             split=split,
             is_synthetic=fixture.is_synthetic,
-            n_cases=n_total,
+            n_cases=metrics["n_incidents"],
             dataset_sha256=dataset_sha256,
         ),
-        model_config_snapshot=adapter.config_snapshot(),
-        summary=summary,
-        predictions=predictions,
-        notes=notes,
+        adapter.config_snapshot(),
+        metrics,
+        run_id=run_id,
     )
