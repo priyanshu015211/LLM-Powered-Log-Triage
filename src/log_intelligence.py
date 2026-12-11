@@ -30,6 +30,8 @@ from typing import Any, Callable, Final, Iterable, Literal, Mapping, Protocol, S
 import numpy as np
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from src.security.privacy import RedactionStream
 from sklearn.metrics import (
     adjusted_rand_score,
     homogeneity_completeness_v_measure,
@@ -546,6 +548,7 @@ class IngestConfig(BaseModel):
     attach_continuations: bool = True
     encoding: str = "utf-8"
     encoding_errors: str = "replace"
+    max_input_bytes: int = Field(default=128 * 1024 * 1024, ge=1)
 @dataclass
 class IngestResult:
     source_name: str
@@ -555,6 +558,7 @@ class IngestResult:
     total_lines: int = 0
     blank_lines: int = 0
     continuation_lines: int = 0
+    redaction_counts: dict[str, int] = field(default_factory=dict)
     def accounting_ok(self) -> bool:
         return self.total_lines == (
             self.blank_lines + len(self.failures) + len(self.events) + self.continuation_lines
@@ -563,11 +567,16 @@ class IngestResult:
 class _Pending:
     line_number: int
     raw: str
+    original_raw: str
     record: ParsedRecord
     continuations: list[str] = field(default_factory=list)
 def read_lines(path: str | Path, config: IngestConfig = IngestConfig()) -> list[str]:
-    """Read physical lines with universal-newline handling (``\\r\\n`` safe)."""
-    with open(path, encoding=config.encoding, errors=config.encoding_errors, newline=None) as fh:
+    """Read physical lines after checking file size against the configured byte limit."""
+    source = Path(path)
+    size = source.stat().st_size
+    if size > config.max_input_bytes:
+        raise ValueError(f"input file is {size} bytes, exceeding max_input_bytes={config.max_input_bytes}")
+    with open(source, encoding=config.encoding, errors=config.encoding_errors, newline=None) as fh:
         return [line.rstrip("\n") for line in fh]
 def _build_event(source_name: str, parser_name: str, pending: _Pending) -> LogEvent:
     rec = pending.record
@@ -584,7 +593,7 @@ def _build_event(source_name: str, parser_name: str, pending: _Pending) -> LogEv
     if pending.continuations:
         attributes["continuation_lines"] = str(len(pending.continuations))
     return LogEvent(
-        event_id=make_event_id(source_name, pending.line_number, pending.raw),
+        event_id=make_event_id(source_name, pending.line_number, pending.original_raw),
         timestamp_iso=rec.timestamp_iso,
         timestamp_tz_assumed=rec.timestamp_tz_assumed,
         severity=rec.severity,
@@ -608,19 +617,37 @@ def ingest_lines(
     parsers: dict[str, LineParser] | None = None,
 ) -> IngestResult:
     """Parse already-split physical lines (no trailing newline) into events."""
-    all_lines = list(lines)
+    all_lines: list[str] = []
+    input_bytes = 0
+    for line in lines:
+        if not isinstance(line, str):
+            raise TypeError("ingest_lines expects an iterable of strings")
+        input_bytes += len(line.encode(config.encoding, errors="replace"))
+        if input_bytes > config.max_input_bytes:
+            raise ValueError(
+                f"input lines exceed max_input_bytes={config.max_input_bytes} before ingestion completed"
+            )
+        all_lines.append(line)
     registry = parsers or build_parsers(default_year=config.default_year)
+    redactor = RedactionStream()
+    redacted_lines: list[str] = []
+    redaction_counts: Counter[str] = Counter()
+    for original_line in all_lines:
+        clean_line, counts = redactor.redact(original_line)
+        redacted_lines.append(clean_line)
+        redaction_counts.update(counts)
     if config.parser == "auto":
         try:
             parser_name = detect_parser(
-                all_lines,
+                redacted_lines,
                 registry,
                 sample_size=config.detect_sample_size,
                 min_success_rate=config.detect_min_success_rate,
             )
         except ParseError as exc:
             result = IngestResult(source_name=source_name, parser="none")
-            for number, line in enumerate(all_lines, start=1):
+            result.redaction_counts = dict(sorted(redaction_counts.items()))
+            for number, line in enumerate(redacted_lines, start=1):
                 result.total_lines += 1
                 if not line.strip():
                     result.blank_lines += 1
@@ -641,8 +668,9 @@ def ingest_lines(
         parser_name = config.parser
     parser = registry[parser_name]
     result = IngestResult(source_name=source_name, parser=parser_name)
+    result.redaction_counts = dict(sorted(redaction_counts.items()))
     pendings: list[_Pending] = []
-    for number, line in enumerate(all_lines, start=1):
+    for number, (original_line, line) in enumerate(zip(all_lines, redacted_lines), start=1):
         result.total_lines += 1
         if not line.strip():
             result.blank_lines += 1
@@ -675,7 +703,7 @@ def ingest_lines(
                     )
                 )
             continue
-        pendings.append(_Pending(line_number=number, raw=line, record=record))
+        pendings.append(_Pending(line_number=number, raw=line, original_raw=original_line, record=record))
     result.events = [_build_event(source_name, parser_name, p) for p in pendings]
     return result
 def ingest_file(
@@ -1224,6 +1252,7 @@ def run_pipeline(
             "n_partial_events": sum(1 for e in events if e.parse_status == "partial"),
             "n_failures": len(result.failures),
             "failure_reasons": dict(sorted(Counter(f.reason for f in result.failures).items())),
+            "redaction_counts": result.redaction_counts,
             "accounting_ok": result.accounting_ok(),
         },
         "n_unique_templates": len(templates),

@@ -71,6 +71,7 @@ class OpenAIChatClient:
         timeout_seconds: float = 30.0,
         max_output_tokens: int = 1200,
         client: Any | None = None,
+        max_retries: int = 0,
     ) -> None:
         if not model or not model.strip():
             raise ValueError("model must not be blank")
@@ -88,6 +89,8 @@ class OpenAIChatClient:
         ):
             raise ValueError("max_output_tokens must be a positive integer")
 
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+            raise ValueError("max_retries must be a non-negative integer")
         resolved_key = api_key or os.getenv("OPENAI_API_KEY")
         if client is None:
             if not resolved_key:
@@ -96,10 +99,11 @@ class OpenAIChatClient:
                 from openai import OpenAI
             except ImportError as exc:  # pragma: no cover - depends on optional installation
                 raise RuntimeError("Install the 'openai' package to use OpenAIChatClient") from exc
-            client = OpenAI(api_key=resolved_key, timeout=timeout_seconds)
+            client = OpenAI(api_key=resolved_key, timeout=timeout_seconds, max_retries=max_retries)
 
         self.model = model.strip()
         self.max_output_tokens = max_output_tokens
+        self.max_retries = max_retries
         self._client = client
 
     def complete(

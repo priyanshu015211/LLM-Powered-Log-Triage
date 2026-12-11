@@ -21,7 +21,7 @@ This module complements ``experiments/run_experiments.py`` (which wraps the raw-
 - Safe non-overwriting output handling, SHA-256 verification, and ``--reproduce``.
 """
 from __future__ import annotations
-
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import argparse
 import hashlib
 import json
@@ -35,7 +35,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
 from typing import Any, Callable, Literal, Mapping, Sequence
 
@@ -372,6 +372,70 @@ class ExperimentConfig(BaseModel):
     labels_path: str | None = None
     held_out_labels_path: str | None = None
     extra_params: dict[str, Any] = Field(default_factory=dict)
+
+def _resolve_configured_path(value: str | Path, repo_root: Path) -> Path:
+    """Resolve stored paths portably, including legacy Windows paths on POSIX."""
+    raw = str(value).strip()
+    if not raw:
+        raise ValueError("configured path must not be blank")
+
+    native = Path(raw).expanduser()
+    if native.exists():
+        return native.resolve()
+
+    portable = raw.replace("\\", "/")
+    relative = Path(portable).expanduser()
+
+    if not PureWindowsPath(raw).is_absolute() and not relative.is_absolute():
+        candidate = (repo_root / relative).resolve()
+        return candidate if candidate.exists() else relative.resolve()
+
+    win = PureWindowsPath(raw)
+    if win.is_absolute() and repo_root.name in win.parts:
+        index = win.parts.index(repo_root.name)
+        candidate = (repo_root / Path(*win.parts[index + 1:])).resolve()
+        if candidate.exists():
+            return candidate
+
+    return native.resolve()
+
+
+def _portable_config_path(path: Path, repo_root: Path) -> str:
+    """Persist repository-local inputs as forward-slash relative paths."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return str(resolved)
+def _resolve_configured_path(value: str | Path, repo_root: Path) -> Path:
+    """Resolve stored paths portably, including legacy Windows paths on POSIX."""
+    raw = str(value).strip()
+    if not raw:
+        raise ValueError("configured path must not be blank")
+    native = Path(raw).expanduser()
+    if native.exists():
+        return native.resolve()
+    portable = raw.replace("\\", "/")
+    relative = Path(portable).expanduser()
+    if not PureWindowsPath(raw).is_absolute() and not relative.is_absolute():
+        candidate = (repo_root / relative).resolve()
+        return candidate if candidate.exists() else relative.resolve()
+    win = PureWindowsPath(raw)
+    if win.is_absolute() and repo_root.name in win.parts:
+        index = win.parts.index(repo_root.name)
+        candidate = (repo_root / Path(*win.parts[index + 1:])).resolve()
+        if candidate.exists():
+            return candidate
+    return native.resolve()
+
+
+def _portable_config_path(path: Path, repo_root: Path) -> str:
+    """Persist repository-local inputs as forward-slash relative paths."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return str(resolved)
 
 
 def _canonical_json(obj: Any) -> str:
@@ -765,15 +829,21 @@ def run_rca_experiment(
     log_lines = [f"[{started_at}] Starting {config.run_kind} '{config.target_name}' (id={exp_id})"]
     env_meta = _safe_environment_metadata(repo_root)
 
-    (out_dir / "config.json").write_text(_canonical_json(config.model_dump(mode="json")), encoding="utf-8")
+    config_payload = config.model_dump(mode="json")
+    dataset_file = _resolve_configured_path(config.dataset_path, repo_root)
+    config_payload["dataset_path"] = _portable_config_path(dataset_file, repo_root)
+    for path_key in ("labels_path", "held_out_labels_path"):
+        path_value = config_payload.get(path_key)
+        if path_value:
+            resolved_value = _resolve_configured_path(path_value, repo_root)
+            config_payload[path_key] = _portable_config_path(resolved_value, repo_root)
+    (out_dir / "config.json").write_text(_canonical_json(config_payload), encoding="utf-8")
     (out_dir / "environment.json").write_text(_canonical_json(env_meta), encoding="utf-8")
-
-    dataset_file = Path(config.dataset_path).resolve()
     status: Literal["completed", "partial_failure", "failed"] = "completed"
     error_info: dict[str, Any] | None = None
     eval_summary: dict[str, Any] | None = None
     dataset_meta: dict[str, Any] = {
-        "dataset_path": str(config.dataset_path),
+        "dataset_path": config_payload["dataset_path"],
         "dataset_sha256": _sha256_file(dataset_file) if dataset_file.is_file() else None,
     }
     prediction_manifest_sha256: str | None = None
@@ -793,7 +863,7 @@ def run_rca_experiment(
         if llm_injection is not None and config.target_name not in LLM_RCA_BASELINES:
             raise LLMAdapterConfigurationError(_injection_target_mismatch_message())
 
-        held_out_path = Path(config.held_out_labels_path) if config.held_out_labels_path is not None else None
+        held_out_path = _resolve_configured_path(config.held_out_labels_path, repo_root) if config.held_out_labels_path is not None else None
         if held_out_path is not None and held_out_path.resolve() == dataset_file:
             raise ValueError("held-out labels must be stored separately from comparison inputs")
         require_train = adapter_override is None and config.target_name == "majority_service"
@@ -957,14 +1027,14 @@ def run_rca_experiment(
         "status": status,
         "dataset": dataset_meta,
         "baseline_or_ablation": baseline_meta,
-        "config": config.model_dump(mode="json"),
+        "config": config_payload,
         "random_seed": config.seed,
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
         "environment": env_meta,
         "git_commit": env_meta["git_commit"],
         "input_artifacts": {
-            "dataset_path": str(config.dataset_path),
+            "dataset_path": config_payload["dataset_path"],
             "dataset_sha256": dataset_meta.get("dataset_sha256"),
         },
         "evaluation_summary": eval_summary,
@@ -1094,11 +1164,14 @@ def run_pipeline_ablation(
     started_at = datetime.now(timezone.utc).isoformat()
     log_lines = [f"[{started_at}] Starting pipeline ablation '{config.target_name}' (id={exp_id})"]
     env_meta = _safe_environment_metadata(repo_root)
-    (out_dir / "config.json").write_text(_canonical_json(config.model_dump(mode="json")), encoding="utf-8")
+    config_payload = config.model_dump(mode="json")
+    input_path = _resolve_configured_path(config.dataset_path, repo_root)
+    config_payload["dataset_path"] = _portable_config_path(input_path, repo_root)
+    labels_path = _resolve_configured_path(config.labels_path, repo_root) if config.labels_path else None
+    if labels_path is not None:
+        config_payload["labels_path"] = _portable_config_path(labels_path, repo_root)
+    (out_dir / "config.json").write_text(_canonical_json(config_payload), encoding="utf-8")
     (out_dir / "environment.json").write_text(_canonical_json(env_meta), encoding="utf-8")
-
-    input_path = Path(config.dataset_path).resolve()
-    labels_path = Path(config.labels_path).resolve() if config.labels_path else None
     spec = SUPPORTED_ABLATIONS[config.target_name]
 
     status: Literal["completed", "partial_failure", "failed"] = "completed"
@@ -1161,7 +1234,7 @@ def run_pipeline_ablation(
         "run_kind": "ablation",
         "status": status,
         "dataset": {
-            "dataset_path": str(config.dataset_path),
+            "dataset_path": config_payload["dataset_path"],
             "dataset_sha256": _sha256_file(input_path) if input_path.is_file() else None,
             "is_synthetic": "synthetic" in input_path.name.lower(),
         },
@@ -1172,14 +1245,14 @@ def run_pipeline_ablation(
             "default_value": spec.default_value,
             "ablated_value": spec.ablated_value,
         },
-        "config": config.model_dump(mode="json"),
+        "config": config_payload,
         "random_seed": config.seed,
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
         "environment": env_meta,
         "git_commit": env_meta["git_commit"],
         "input_artifacts": {
-            "dataset_path": str(config.dataset_path),
+            "dataset_path": config_payload["dataset_path"],
             "dataset_sha256": _sha256_file(input_path) if input_path.is_file() else None,
         },
         "evaluation_summary": summary_payload,

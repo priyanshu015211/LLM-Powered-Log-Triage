@@ -34,3 +34,29 @@ def test_dashboard_does_not_discover_external_experiment_container(tmp_path):
 def test_member1_workflow_matches_maintained_template():
     root = Path(__file__).resolve().parents[1]
     assert (root / '.github/workflows/member1-tests.yml').read_bytes() == (root / 'log_intel/ci/member1-tests.yml').read_bytes()
+
+
+def test_dashboard_headline_metrics_exclude_unverified_experiments() -> None:
+    from evaluation.dashboard_data import DashboardSnapshot, ExperimentRecord, compute_overview_counts
+
+    def record(experiment_id: str, verification: dict) -> ExperimentRecord:
+        return ExperimentRecord(
+            experiment_id=experiment_id, experiment_name=experiment_id, run_kind="baseline",
+            status="completed", target_name="keyword_severity", started_at_utc=None,
+            finished_at_utc=None, dataset_name="synthetic", dataset_type="synthetic",
+            is_synthetic=True, schema_version="1.0.0", artifact_dir=experiment_id,
+            metrics={"rca_metrics": {"n_incidents": 4, "n_succeeded": 4, "n_failed": 0,
+                                     "n_scored": 4, "n_scoring_failed": 0}},
+            ablation_diff=None, verification=verification, error_message=None, raw_manifest=None,
+        )
+
+    snapshot = DashboardSnapshot(artifact_root=".", experiments=[
+        record("trusted", {"ok": True}), record("untrusted", {"ok": False}),
+    ])
+    overview = compute_overview_counts(snapshot)
+    assert overview["total_experiments"] == 2
+    assert overview["verified_ok"] == 1
+    assert overview["unverified_experiments"] == 1
+    assert overview["total_eval_cases"] == 4
+    assert overview["total_predictions_succeeded"] == 4
+    assert overview["unverified_eval_cases"] == 4

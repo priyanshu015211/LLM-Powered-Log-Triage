@@ -95,14 +95,26 @@ def verify_run_dir(run_dir: str | Path) -> dict[str, Any]:
     run_manifest_path = root / "run_manifest.json"
     if run_manifest_path.is_file():
         run_manifest = _read_manifest(run_manifest_path)
-        checks.extend(_verify_hash_map(root, run_manifest.get("artifacts"), "run_manifest.json"))
+        inventory = run_manifest.get("artifacts")
+        if not isinstance(inventory, dict):
+            raise ValueError("run_manifest.json must contain an artifact hash object")
+        if not inventory:
+            checks.append({"artifact": "run_manifest.json", "status": "empty_artifact_inventory"})
+        else:
+            checks.extend(_verify_hash_map(root, inventory, "run_manifest.json"))
     else:
         checks.append({"artifact": "run_manifest.json", "status": "missing_manifest"})
 
     experiment_manifest_path = root / "experiment_manifest.json"
     if experiment_manifest_path.is_file():
         experiment_manifest = _read_manifest(experiment_manifest_path)
-        checks.extend(_verify_hash_map(root, experiment_manifest.get("artifacts"), "experiment_manifest.json"))
+        inventory = experiment_manifest.get("artifacts")
+        if not isinstance(inventory, dict):
+            raise ValueError("experiment_manifest.json must contain an artifact hash object")
+        if not inventory:
+            checks.append({"artifact": "experiment_manifest.json", "status": "empty_artifact_inventory"})
+        else:
+            checks.extend(_verify_hash_map(root, inventory, "experiment_manifest.json"))
     else:
         checks.append({"artifact": "experiment_manifest.json", "status": "missing_manifest"})
 

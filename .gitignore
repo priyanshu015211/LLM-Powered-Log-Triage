@@ -41,3 +41,7 @@ Thumbs.db
 # Local retrieval and embedding caches
 .cache/
 /data/real_loghub/
+
+# Tracked synthetic demo fixture and reproducible run logs
+!examples/fixtures/part5_demo_incident.log
+!artifacts/experiments/**/run.log
