@@ -161,7 +161,14 @@ class TemporalEventGraph:
         *,
         max_gap_seconds: float | None | object = _UNSET,
         edge_strategy: str | None = None,
+        include_edges: bool = True,
     ) -> nx.DiGraph:
+        """Build nodes and, unless disabled, candidate temporal edges.
+
+        ``include_edges=False`` is intended for temporal ablations: timestamps are still
+        parsed and nodes are retained, but no candidate-pair generation or edge-budget
+        enforcement takes place.
+        """
         # Omitted means use the constructor default; explicit None disables the gap limit.
         window = self.max_gap_seconds if max_gap_seconds is _UNSET else max_gap_seconds
         strategy = self.edge_strategy if edge_strategy is None else edge_strategy
@@ -221,6 +228,11 @@ class TemporalEventGraph:
                 template=_get(event, "template"), template_id=_get(event, "template_id"),
                 event_id=row["id"], correlation_context=row["context"],
             )
+
+        # Ablation runs still need validated event nodes and their attributes, but
+        # must not enumerate candidate pairs or consume the temporal-edge budget.
+        if not include_edges:
+            return self.graph
 
         timed = sorted(
             (r for r in rows if r["stamp"] is not None),
