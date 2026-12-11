@@ -1,37 +1,28 @@
-"""Download the LogHub 2k samples used by the real-data validation (not committed to git).
+"""Download both full LogHub 2k research samples, verified against pinned SHA-256 values.
 
     python -m scripts.download_loghub_samples
 
-Files land in ``data/real_loghub/`` and are verified against the SHA-256 pinned in
-``examples/run_real_loghub.py`` so results are reproducible.
+Files and the upstream license are kept locally in data/real_loghub/ (ignored by Git).
 """
 from __future__ import annotations
 
-import hashlib
 import sys
-import urllib.request
-from pathlib import Path
-
 from examples.run_real_loghub import DATASETS, DATA_DIR
-
-BASE = "https://raw.githubusercontent.com/logpai/loghub/master"
-URLS = {"openstack": f"{BASE}/OpenStack/OpenStack_2k.log", "linux": f"{BASE}/Linux/Linux_2k.log"}
+from src.datasets.loghub_download import install_sample
 
 
 def main() -> int:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     status = 0
     for kind, spec in DATASETS.items():
-        target = DATA_DIR / spec["file"]
-        if not target.exists():
-            with urllib.request.urlopen(URLS[kind], timeout=60) as resp:   # noqa: S310 (fixed https URL)
-                target.write_bytes(resp.read())
-        digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        ok = digest == spec["sha256"]
-        print(f"{target.name}: sha256 {'OK' if ok else 'MISMATCH ' + digest}")
-        status |= 0 if ok else 1
+        target = DATA_DIR / spec['file']
+        try:
+            downloaded = install_sample(kind, target, spec['sha256'])
+            print(f'{target.name}: SHA-256 OK ({"downloaded" if downloaded else "already present"})')
+        except (OSError, ValueError) as error:
+            print(f'{target.name}: download/verification failed: {error}', file=sys.stderr)
+            status = 1
     return status
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     sys.exit(main())

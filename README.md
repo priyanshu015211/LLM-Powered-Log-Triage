@@ -32,7 +32,7 @@ evaluation/            # Evaluation schemas, metrics, baselines, and adapters
 experiments/            # Experiment and ablation runners
 scripts/                # Verification and dataset-analysis utilities
 tests/                  # Automated tests
-app/                    # Streamlit applications and dashboards
+app/                    # JavaScript research console, FastAPI, original Streamlit dashboard
 data/                   # Local datasets (do not commit private/raw data)
 artifacts/              # Generated run and analysis artifacts (usually local)
 ```
@@ -73,6 +73,37 @@ LLM_MODEL=your_model_name
 ```
 
 Never commit `.env`, API keys, or other credentials. For workflows that do not explicitly load `.env`, export `OPENAI_API_KEY` in the process environment. Prefer offline tests and injected/fake model or pipeline clients when testing functionality that does not require a provider call.
+
+## JavaScript research console (recommended dashboard)
+
+A responsive vanilla JavaScript / HTML / CSS frontend and FastAPI backend are included. The console reuses the original parser, temporal graph, dependency inference, and artifact evaluation modules; no npm build or external JavaScript CDN is required.
+
+From the extracted repository root, with Python 3.10–3.12:
+
+```bash
+python -m pip install -r requirements-dashboard.txt
+python -m uvicorn app.web_api:app --host 127.0.0.1 --port 8000
+```
+
+Open **http://127.0.0.1:8000** in your browser. The app includes a triage overview, severity visualization, timestamp timeline, service counts, searchable and filterable log records, per-event evidence, inferred relationships, parse failures, JSON export, and a separate research evaluation page. Select a dataset or import a UTF-8 file (maximum 2 MiB / 2,000 physical lines). No API key is required for this deterministic console. Original LLM workflows are unchanged; it does not automatically invoke the model.
+
+### Real LogHub data
+
+- The existing `artifacts/real_loghub/` contains saved results from 2,000 OpenStack lines and 2,000 Linux lines. Those reports are usable offline, but are clearly marked as archived aggregates when raw files are absent.
+- `data/loghub_excerpts/` includes **three genuine upstream log lines**, labeled as excerpts, not a benchmark. Attribution and the upstream license are included.
+- For the complete datasets, click **Download verified sample** in the UI, or run this in another terminal from the repository root:
+
+```bash
+python -m scripts.download_loghub_samples
+```
+
+The downloader fetches both full samples into `data/real_loghub/`, rejects any file that does not match the original pinned SHA-256, and retains the LogHub license. Refresh the dataset in the console to load complete row-level logs and recompute metrics. To regenerate the original research reports separately, run `python -m examples.run_real_loghub`.
+
+LogHub datasets are freely available for research or academic work subject to the upstream [license](https://github.com/logpai/loghub/blob/master/LICENSE). Cite Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu, and Michael R. Lyu, *Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics*, ISSRE 2023. Source: https://github.com/logpai/loghub. These historical samples have no verified RCA ground truth. Missing Linux severity remains unknown; heuristic dependency scores are not causal probabilities. No real-world accuracy is inferred from the saved synthetic evaluation runs.
+
+Keep the server bound to localhost; the console is not an authenticated production web service. Uploads are processed in memory, passed through existing redaction, and not sent to any LLM provider. Redaction is heuristic; review outputs before distributing. The graph has a 100,000-edge safety limit; metrics are marked unavailable if it is exceeded. Browser uploads are held for the current page session; export before refreshing.
+
+The previous Streamlit dashboard is still available for the complete legacy evaluation views (`python -m streamlit run app/dashboard.py`, after installing full requirements).
 
 ## Usage
 
